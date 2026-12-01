@@ -286,8 +286,29 @@ func (d *DB) UpdateServerSudoSecret(ctx context.Context, id string, encSudoSecre
 }
 
 func (d *DB) DeleteServer(ctx context.Context, id string) error {
-	_, err := d.ExecContext(ctx, `DELETE FROM servers WHERE id = ?`, id)
-	return err
+	tx, err := d.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	_, _ = tx.ExecContext(ctx, `DELETE FROM ai_memory_fts WHERE fact_id IN (SELECT id FROM ai_memory_facts WHERE server_id = ?)`, id)
+	for _, table := range []string{
+		"file_security_exclusions",
+		"file_security_snapshots",
+		"file_security_signatures",
+		"file_security_quarantine",
+		"file_security_history",
+		"site_config_backups",
+		"site_file_snapshots",
+		"server_inventory",
+	} {
+		_, _ = tx.ExecContext(ctx, fmt.Sprintf(`DELETE FROM %s WHERE server_id = ?`, table), id)
+	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM servers WHERE id = ?`, id); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 func (d *DB) UpdateServerStatus(ctx context.Context, id string, status string) error {
@@ -877,7 +898,7 @@ func (d *DB) ListBackups(ctx context.Context, serverID string) ([]*BackupRecord,
 		}
 		list = append(list, b)
 	}
-	return list, nil
+	return list, rows.Err()
 }
 
 func (d *DB) DeleteBackup(ctx context.Context, id string) error {
@@ -952,7 +973,7 @@ func (d *DB) ListServerBlueprints(ctx context.Context) ([]*ServerBlueprintRecord
 		}
 		list = append(list, b)
 	}
-	return list, nil
+	return list, rows.Err()
 }
 
 func (d *DB) DeleteServerBlueprint(ctx context.Context, id string) error {
@@ -1009,5 +1030,5 @@ func (d *DB) ListProvisioningRuns(ctx context.Context, serverID string, limit in
 		}
 		list = append(list, r)
 	}
-	return list, nil
+	return list, rows.Err()
 }

@@ -83,6 +83,7 @@ func (b *CommandBuilder) Build() string {
 		}
 	}
 
+	var envExports strings.Builder
 	if len(b.env) > 0 {
 		keys := make([]string, 0, len(b.env))
 		for k := range b.env {
@@ -90,7 +91,9 @@ func (b *CommandBuilder) Build() string {
 		}
 		sort.Strings(keys)
 		for _, k := range keys {
-			sb.WriteString(fmt.Sprintf("export %s=%s\n", k, ShellEscape(b.env[k])))
+			line := fmt.Sprintf("export %s=%s\n", k, ShellEscape(b.env[k]))
+			sb.WriteString(line)
+			envExports.WriteString(line)
 		}
 	}
 
@@ -101,6 +104,9 @@ func (b *CommandBuilder) Build() string {
 	// A lock requested together with sudo is taken inside the
 	// elevated script so the SSH user does not have to create /var/run files.
 	innerCmd := strings.TrimSpace(b.command)
+	if b.useSudo && envExports.Len() > 0 {
+		innerCmd = envExports.String() + innerCmd
+	}
 	if b.lockName != "" && b.useSudo {
 		innerCmd = lockScript(b.lockName, b.lockTimeout, innerCmd)
 	}

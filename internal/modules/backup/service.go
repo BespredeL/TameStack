@@ -1,4 +1,4 @@
-﻿package backup
+package backup
 
 import (
 	"context"
@@ -306,11 +306,15 @@ func (s *Service) handleBackupCreateTask(ctx context.Context, task *db.TaskRecor
 	case "database":
 		archiveFile = fmt.Sprintf("%s/db_%s_%s.sql.gz", req.TargetPath, req.TargetName, timestamp)
 		logger.SetStep("dumping_database", 30)
-		if req.TargetName == "all" || req.TargetName == "" {
-			cmd = fmt.Sprintf("mysqldump --all-databases --single-transaction --quick | gzip > %s", ssh.ShellEscape(archiveFile))
-		} else {
-			cmd = fmt.Sprintf("mysqldump --single-transaction --quick %s | gzip > %s", ssh.ShellEscape(req.TargetName), ssh.ShellEscape(archiveFile))
+		tmpSQL := archiveFile + ".sql"
+		dumpArg := "--all-databases --single-transaction --quick"
+		if req.TargetName != "all" && req.TargetName != "" {
+			dumpArg = "--single-transaction --quick " + ssh.ShellEscape(req.TargetName)
 		}
+		cmd = fmt.Sprintf(
+			"TMP_SQL=%s; ARCHIVE=%s; mysqldump %s > \"$TMP_SQL\" && gzip -c \"$TMP_SQL\" > \"$ARCHIVE\"; rc=$?; rm -f \"$TMP_SQL\"; exit $rc",
+			ssh.ShellEscape(tmpSQL), ssh.ShellEscape(archiveFile), dumpArg,
+		)
 
 	case "config":
 		archiveFile = fmt.Sprintf("%s/configs_%s.tar.gz", req.TargetPath, timestamp)
@@ -385,21 +389,35 @@ fi`, ssh.ShellEscape(dumpFile), ssh.ShellEscape(archiveFile), ssh.ShellEscape(re
 	logger.Info(fmt.Sprintf("Архив успешно создан: %s (размер: %d байт)", archiveFile, sizeBytes))
 	logger.SetStep("applying_retention_policy", 80)
 
-	// Safe retention policy.
+	// Safe retention policy scoped to the same target & backup type.
 	if req.RetentionDays > 0 {
 		existingBackups, _ := s.Database.ListBackups(ctx, task.ServerID)
+		cutoff := time.Now().Add(-time.Duration(req.RetentionDays) * 24 * time.Hour)
+		var toDelete []*db.BackupRecord
 		targetCount := 0
 		for _, b := range existingBackups {
 			if b.TargetName == req.TargetName && b.BackupType == req.BackupType {
 				targetCount++
+				if b.CreatedAt.Before(cutoff) && b.FilePath != archiveFile {
+					toDelete = append(toDelete, b)
+				}
 			}
 		}
 		if targetCount <= 1 {
 			logger.Info("Ротация пропущена: на сервере осталась единственная копия для этой цели, она защищена от удаления.")
 		} else {
-			cleanCmd := fmt.Sprintf("find %s -type f -mtime +%d -delete", ssh.ShellEscape(req.TargetPath), req.RetentionDays)
-			s.execCmd(ctx, client, cleanCmd)
-			logger.Info(fmt.Sprintf("Применена политика хранения: удалены копии старше %d дней.", req.RetentionDays))
+			deletedCount := 0
+			for _, b := range toDelete {
+				if targetCount-deletedCount <= 1 {
+					break
+				}
+				if b.FilePath != "" {
+					_, _, _, _ = s.execCmd(ctx, client, fmt.Sprintf("rm -f %s", ssh.ShellEscape(b.FilePath)))
+				}
+				_ = s.Database.DeleteBackup(ctx, b.ID)
+				deletedCount++
+			}
+			logger.Info(fmt.Sprintf("Применена политика хранения: удалено %d копий старше %d дней.", deletedCount, req.RetentionDays))
 		}
 	}
 
@@ -495,6 +513,15 @@ func (s *Service) handleBackupRestoreTask(ctx context.Context, task *db.TaskReco
 		}
 		if err := ssh.ValidateRemotePath(destDir, false); err != nil {
 			return "", err
+		}
+		if inspection.ContainsDBDump && inspection.DBDumpName != "" && req.TargetType == "site" {
+			if base := path.Base(inspection.DBDumpName); base != inspection.DBDumpName || base == "." || base == "/" {
+				return "", fmt.Errorf("имя дампа в архиве недопустимо: %s", inspection.DBDumpName)
+			}
+			cleanDBName := strings.ReplaceAll(strings.ReplaceAll(req.TargetName, ".", "_"), "-", "_")
+			if err := ssh.ValidateIdent(cleanDBName, "database name"); err != nil {
+				return "", err
+			}
 		}
 		destEscaped := ssh.ShellEscape(destDir)
 		cmd = fmt.Sprintf("mkdir -p %s && tar -xzf %s -C %s", destEscaped, ssh.ShellEscape(req.FilePath), destEscaped)

@@ -496,7 +496,7 @@ func (s *Service) StreamMessageWithContext(
 			if onChunk != nil {
 				onChunk(*errChunk)
 			}
-			break
+			return currentAssistantMsg, errChunk.Error
 		}
 
 		followupContent := masker.Unmask(fRes.content)

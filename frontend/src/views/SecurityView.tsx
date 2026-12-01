@@ -450,21 +450,23 @@ export const SecurityView: React.FC<SecurityViewProps> = ({
             >
               {t('security.repairWebAccessBtn')}
             </Button>
-            <Button
-              variant="secondary"
-              size="md"
-              onClick={() => {
-                if (activeTab === 'firewall') loadFirewall();
-                else if (activeTab === 'fail2ban') loadFail2ban();
-                else loadAudit();
-              }}
-              disabled={isFirewallLoading || isFail2banLoading || isAuditLoading}
-              loading={isFirewallLoading || isFail2banLoading || isAuditLoading}
-              icon={<RefreshCw className="w-4 h-4" />}
-              title={t('common.refresh')}
-            >
-              {t('common.refresh')}
-            </Button>
+            {activeTab !== 'filescan' && (
+              <Button
+                variant="secondary"
+                size="md"
+                onClick={() => {
+                  if (activeTab === 'firewall') loadFirewall();
+                  else if (activeTab === 'fail2ban') loadFail2ban();
+                  else loadAudit();
+                }}
+                disabled={isFirewallLoading || isFail2banLoading || isAuditLoading}
+                loading={isFirewallLoading || isFail2banLoading || isAuditLoading}
+                icon={<RefreshCw className="w-4 h-4" />}
+                title={t('common.refresh')}
+              >
+                {t('common.refresh')}
+              </Button>
+            )}
           </>
         }
       />
@@ -1178,7 +1180,7 @@ export const SecurityView: React.FC<SecurityViewProps> = ({
 
       {/* TAB 4: FILE SECURITY & WEBSHELL SCANNER */}
       {activeTab === 'filescan' && selectedServerId && (
-        <FileSecurityScanner serverId={selectedServerId} />
+        <FileSecurityScanner key={selectedServerId} serverId={selectedServerId} />
       )}
 
       {/* Add / Edit Rule Modal */}

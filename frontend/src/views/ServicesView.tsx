@@ -142,12 +142,12 @@ export const ServicesView: React.FC<ServicesViewProps> = ({ onOpenAddServer }) =
     }
   };
 
-  const handleOpenLogs = async (unitName: string) => {
+  const handleOpenLogs = async (unitName: string, linesOverride?: number) => {
     if (!activeServerId) return;
     setSelectedLogUnit(unitName);
     setLoadingLogs(true);
     try {
-      const logs = await GetSystemUnitLogs(activeServerId, unitName, logLinesCount);
+      const logs = await GetSystemUnitLogs(activeServerId, unitName, linesOverride ?? logLinesCount);
       setUnitLogs(logs || t('services.logsEmpty'));
     } catch (err: unknown) {
       setUnitLogs(t('services.logsError', { error: getErrorMessage(err) }));
@@ -733,7 +733,7 @@ export const ServicesView: React.FC<ServicesViewProps> = ({ onOpenAddServer }) =
                 onChange={(e) => {
                   const l = Number(e.target.value);
                   setLogLinesCount(l);
-                  handleOpenLogs(selectedLogUnit);
+                  handleOpenLogs(selectedLogUnit, l);
                 }}
                 sizeVariant="sm"
                 className="w-auto"

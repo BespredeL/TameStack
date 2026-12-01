@@ -247,21 +247,20 @@ export const TerminalView: React.FC<TerminalViewProps> = ({
       await CloseTerminalSession(sessionId);
     } catch (e) {}
 
-    // Cleanup xterm instance
-    const entry = terminalRefs.current[sessionId];
+    // Cleanup xterm instance and its per-session listeners
+    const entry = terminalRefs.current[sessionId] as any;
     if (entry) {
+      entry.cleanup?.();
       entry.term.dispose();
       delete terminalRefs.current[sessionId];
     }
     delete containerRefs.current[sessionId];
 
-    setTabs((prev) => {
-      const remaining = prev.filter((t) => t.id !== sessionId);
-      if (activeTabId === sessionId) {
-        setActiveTabId(remaining.length > 0 ? remaining[remaining.length - 1].id : null);
-      }
-      return remaining;
-    });
+    const remaining = tabs.filter((t) => t.id !== sessionId);
+    setTabs(remaining);
+    if (activeTabId === sessionId) {
+      setActiveTabId(remaining.length > 0 ? remaining[remaining.length - 1].id : null);
+    }
   };
 
   // Mount/initialize terminal on DOM container when active tab changes
@@ -351,7 +350,28 @@ export const TerminalView: React.FC<TerminalViewProps> = ({
 
     term.open(container);
 
-    terminalRefs.current[activeTabId] = { term, fitAddon };
+    const sessionId = activeTabId;
+    const unData = EventsOn('terminal:data:' + sessionId, (data: string) => {
+      term.write(data);
+    });
+    const unExit = EventsOn('terminal:exit:' + sessionId, () => {
+      term.writeln(`\r\n\x1b[33m${t('terminal.connectionClosedMsg')}\x1b[0m`);
+    });
+    const onDataDisposable = term.onData((data) => {
+      WriteTerminalInput(sessionId, data);
+    });
+
+    (terminalRefs.current as any)[sessionId] = {
+      term,
+      fitAddon,
+      cleanup: () => {
+        onDataDisposable.dispose();
+        if (typeof unData === 'function') unData();
+        else EventsOff('terminal:data:' + sessionId);
+        if (typeof unExit === 'function') unExit();
+        else EventsOff('terminal:exit:' + sessionId);
+      },
+    };
 
     // Initial resize
     setTimeout(() => {
@@ -359,7 +379,7 @@ export const TerminalView: React.FC<TerminalViewProps> = ({
         fitAddon.fit();
         term.focus();
         ResizeTerminal({
-          session_id: activeTabId,
+          session_id: sessionId,
           cols: term.cols,
           rows: term.rows,
         } as any);
@@ -376,20 +396,6 @@ export const TerminalView: React.FC<TerminalViewProps> = ({
       }
     };
     container.addEventListener('paste', handlePasteEvent);
-
-    // Listen to data from server via Wails Events
-    const unData = EventsOn('terminal:data:' + activeTabId, (data: string) => {
-      term.write(data);
-    });
-
-    const unExit = EventsOn('terminal:exit:' + activeTabId, () => {
-      term.writeln(`\r\n\x1b[33m${t('terminal.connectionClosedMsg')}\x1b[0m`);
-    });
-
-    // Send keystrokes from terminal to Go backend
-    const onDataDisposable = term.onData((data) => {
-      WriteTerminalInput(activeTabId, data);
-    });
 
     // Handle window resize
     const handleResize = () => {
@@ -408,19 +414,14 @@ export const TerminalView: React.FC<TerminalViewProps> = ({
     return () => {
       container.removeEventListener('paste', handlePasteEvent);
       window.removeEventListener('resize', handleResize);
-      onDataDisposable.dispose();
-      if (typeof unData === 'function') unData();
-      else EventsOff('terminal:data:' + activeTabId);
-
-      if (typeof unExit === 'function') unExit();
-      else EventsOff('terminal:exit:' + activeTabId);
     };
   }, [activeTabId]);
 
   useEffect(() => {
     return () => {
-      const sessions = terminalRefs.current;
+      const sessions = terminalRefs.current as any;
       Object.keys(sessions).forEach((sessionId) => {
+        sessions[sessionId].cleanup?.();
         sessions[sessionId].term.dispose();
         CloseTerminalSession(sessionId).catch(() => {});
       });

@@ -147,9 +147,13 @@ const CopilotToolResult: React.FC<{
                 type="button"
                 onClick={async () => {
                   if (parsedData.task_id) {
-                    await AIApproveTask(parsedData.task_id);
-                    setApprovalStatus('approved');
-                    onApprovalComplete?.();
+                    try {
+                      await AIApproveTask(parsedData.task_id);
+                      setApprovalStatus('approved');
+                      onApprovalComplete?.();
+                    } catch (err) {
+                      console.error('Failed to approve AI task:', err);
+                    }
                   }
                 }}
                 className="flex items-center gap-1 px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-semibold text-[11px] transition cursor-pointer"
@@ -161,9 +165,13 @@ const CopilotToolResult: React.FC<{
                 type="button"
                 onClick={async () => {
                   if (parsedData.task_id) {
-                    await AIRejectTask(parsedData.task_id);
-                    setApprovalStatus('rejected');
-                    onApprovalComplete?.();
+                    try {
+                      await AIRejectTask(parsedData.task_id);
+                      setApprovalStatus('rejected');
+                      onApprovalComplete?.();
+                    } catch (err) {
+                      console.error('Failed to reject AI task:', err);
+                    }
                   }
                 }}
                 className="flex items-center gap-1 px-2.5 py-1 rounded-lg border border-slate-700 hover:bg-slate-800 text-slate-300 text-[11px] transition cursor-pointer"
@@ -308,15 +316,17 @@ export const GlobalAICopilot: React.FC<GlobalAICopilotProps> = ({
 
   useEffect(() => {
     if (!isResizing) return;
+    let latestWidth = panelWidth;
     const onMouseMove = (e: MouseEvent) => {
       const maxW = Math.min(960, window.innerWidth - 60);
       const next = Math.max(360, Math.min(maxW, window.innerWidth - e.clientX));
+      latestWidth = next;
       setPanelWidth(next);
     };
     const onMouseUp = () => {
       setIsResizing(false);
       try {
-        localStorage.setItem('tamestack_ai_copilot_width', String(panelWidth));
+        localStorage.setItem('tamestack_ai_copilot_width', String(latestWidth));
       } catch {
         // ignore
       }
@@ -327,7 +337,7 @@ export const GlobalAICopilot: React.FC<GlobalAICopilotProps> = ({
       window.removeEventListener('mousemove', onMouseMove);
       window.removeEventListener('mouseup', onMouseUp);
     };
-  }, [isResizing, panelWidth]);
+  }, [isResizing]);
 
   useEffect(() => {
     streamConvRef.current = convId;
@@ -687,7 +697,9 @@ export const GlobalAICopilot: React.FC<GlobalAICopilotProps> = ({
               toolName={m.tool_call_id ? toolNameMap.get(m.tool_call_id) : undefined}
               onApprovalComplete={() => {
                 if (convId) {
-                  AIListMessages(convId).then((msgs: any) => setMessages(msgs || []));
+                  AIListMessages(convId)
+                    .then((msgs: any) => setMessages(msgs || []))
+                    .catch(() => {});
                 }
               }}
             />

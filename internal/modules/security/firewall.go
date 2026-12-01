@@ -1,4 +1,4 @@
-﻿package security
+package security
 
 import (
 	"bufio"
@@ -231,7 +231,11 @@ func (s *Service) handleFirewallToggleTask(ctx context.Context, task *db.TaskRec
 		// Firewalld
 		if payload.Enable {
 			logger.SetStep("Запуск firewalld службы", 50)
-			_, _ = s.execCmd(ctx, client, fmt.Sprintf("firewall-cmd --permanent --add-port=%d/tcp && firewall-cmd --permanent --add-service=http && firewall-cmd --permanent --add-service=https 2>/dev/null || true", record.Port))
+			sshPort := record.Port
+			if sshPort == 0 {
+				sshPort = 22
+			}
+			_, _ = s.execCmd(ctx, client, fmt.Sprintf("firewall-cmd --permanent --add-port=%d/tcp && firewall-cmd --permanent --add-service=http && firewall-cmd --permanent --add-service=https 2>/dev/null || true", sshPort))
 			out, err := s.execCmd(ctx, client, "systemctl enable --now firewalld && firewall-cmd --reload")
 			if err != nil {
 				return "", fmt.Errorf("ошибка запуска firewalld: %w: %s", err, out)
@@ -545,11 +549,24 @@ func (s *Service) handleFirewallDelRuleTask(ctx context.Context, task *db.TaskRe
 			return "", fmt.Errorf("ошибка удаления правила UFW: %w: %s", err, out)
 		}
 	} else {
-		portProto := payload.Port
-		if payload.Proto != "" && !strings.Contains(payload.Port, "/") {
-			portProto = fmt.Sprintf("%s/%s", payload.Port, payload.Proto)
+		portPart := strings.SplitN(payload.Port, "/", 2)[0]
+		if err := ssh.ValidatePortSpec(portPart); err != nil {
+			return "", fmt.Errorf("некорректный порт: %w", err)
 		}
-		cmd := fmt.Sprintf("firewall-cmd --permanent --remove-port=%s && firewall-cmd --reload", portProto)
+		protoPart := payload.Proto
+		if protoPart == "" && strings.Contains(payload.Port, "/") {
+			protoPart = strings.SplitN(payload.Port, "/", 2)[1]
+		}
+		if protoPart != "" {
+			if err := ssh.ValidateFirewallProto(protoPart); err != nil {
+				return "", fmt.Errorf("некорректный протокол: %w", err)
+			}
+		}
+		portProto := portPart
+		if protoPart != "" {
+			portProto = fmt.Sprintf("%s/%s", portPart, protoPart)
+		}
+		cmd := fmt.Sprintf("firewall-cmd --permanent --remove-port=%s && firewall-cmd --reload", ssh.ShellEscape(portProto))
 		out, err := s.execCmd(ctx, client, cmd)
 		if err != nil {
 			return "", fmt.Errorf("ошибка firewalld: %w: %s", err, out)

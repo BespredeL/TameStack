@@ -90,8 +90,20 @@ func RegisterMutatingTools(
 		}
 		serverID = srv.ID
 
+		if err := policies.NewSecurityGate().ValidatePath(filePath); err != nil {
+			return nil, err
+		}
+
 		currentContent := ""
 		if wsService != nil {
+			if client, _, cErr := wsService.GetSSHClient(ctx, serverID); cErr == nil {
+				if resolved, rErr := client.ResolveRemotePath(ctx, filePath); rErr == nil {
+					if vErr := policies.NewSecurityGate().ValidatePath(resolved); vErr != nil {
+						return nil, vErr
+					}
+					filePath = resolved
+				}
+			}
 			cur, err := wsService.GetConfig(ctx, serverID, filePath)
 			if err != nil {
 				return nil, fmt.Errorf("не удалось прочитать текущий файл %s для расчёта diff: %w", filePath, err)

@@ -1,4 +1,4 @@
-﻿package tools
+package tools
 
 import (
 	"context"
@@ -64,6 +64,15 @@ func RegisterSiteTools(r *Registry, database *db.DB, siteService *site.Service, 
 
 		if wsService == nil {
 			return nil, fmt.Errorf("сервис веб-серверов не инициализирован")
+		}
+
+		if client, _, err := wsService.GetSSHClient(ctx, srv.ID); err == nil {
+			if resolved, rErr := client.ResolveRemotePath(ctx, filePath); rErr == nil {
+				if vErr := policies.NewSecurityGate().ValidatePath(resolved); vErr != nil {
+					return nil, vErr
+				}
+				filePath = resolved
+			}
 		}
 
 		content, err := wsService.GetConfig(ctx, srv.ID, filePath)

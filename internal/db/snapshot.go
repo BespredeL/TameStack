@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"time"
 )
 
 // Path returns the filesystem location of the database file.
@@ -46,7 +47,9 @@ func (d *DB) SnapshotToFile(ctx context.Context, destPath string) error {
 	rollback := true
 	defer func() {
 		if rollback {
-			_, _ = conn.ExecContext(ctx, "ROLLBACK;")
+			rbCtx, rbCancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer rbCancel()
+			_, _ = conn.ExecContext(rbCtx, "ROLLBACK;")
 		}
 	}()
 

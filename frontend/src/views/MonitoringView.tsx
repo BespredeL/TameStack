@@ -60,14 +60,21 @@ export const MonitoringView: React.FC<MonitoringViewProps> = ({
 
   // Load sites for the selected server
   useEffect(() => {
+    setMetrics(null);
+    setServerSites([]);
     if (!selectedServerId) return;
+    let cancelled = false;
     ListSites(selectedServerId)
       .then((sites) => {
+        if (cancelled) return;
         const list = sites || [];
         setServerSites(list);
         registerDomains(list.map((s: any) => s.domain).filter(Boolean));
       })
-      .catch((err) => console.error('Failed to list sites:', err));
+      .catch((err) => {
+        if (!cancelled) console.error('Failed to list sites:', err);
+      });
+    return () => { cancelled = true; };
   }, [selectedServerId]);
 
   // Fetch real-time system metrics

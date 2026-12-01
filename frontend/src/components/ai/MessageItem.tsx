@@ -166,9 +166,13 @@ export const MessageItem: React.FC<MessageItemProps> = ({
                     <button
                       onClick={async () => {
                         if (parsedData.task_id) {
-                          await AIApproveTask(parsedData.task_id);
-                          setApprovalStatus('approved');
-                          if (onApprovalComplete) onApprovalComplete();
+                          try {
+                            await AIApproveTask(parsedData.task_id);
+                            setApprovalStatus('approved');
+                            if (onApprovalComplete) onApprovalComplete();
+                          } catch (err) {
+                            console.error('Failed to approve AI task:', err);
+                          }
                         }
                       }}
                       className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-semibold text-xs transition-colors cursor-pointer"
@@ -180,9 +184,13 @@ export const MessageItem: React.FC<MessageItemProps> = ({
                     <button
                       onClick={async () => {
                         if (parsedData.task_id) {
-                          await AIRejectTask(parsedData.task_id);
-                          setApprovalStatus('rejected');
-                          if (onApprovalComplete) onApprovalComplete();
+                          try {
+                            await AIRejectTask(parsedData.task_id);
+                            setApprovalStatus('rejected');
+                            if (onApprovalComplete) onApprovalComplete();
+                          } catch (err) {
+                            console.error('Failed to reject AI task:', err);
+                          }
                         }
                       }}
                       className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-700 hover:bg-slate-800 text-slate-300 hover:text-white text-xs transition-colors cursor-pointer"

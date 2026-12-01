@@ -131,13 +131,14 @@ export const AISettingsModal: React.FC<AISettingsModalProps> = ({ isOpen, onClos
     },
   };
 
-  const loadData = async () => {
+  const loadData = async (cancelledRef?: { current: boolean }) => {
     setLoading(true);
     try {
       const [list, globalSettings] = await Promise.all([
         AIListProviderConfigs() as Promise<AIProviderConfigDTO[]>,
         AIGetGlobalSettings() as Promise<Record<string, string>>,
       ]);
+      if (cancelledRef?.current) return;
 
       setConfigs(list || []);
 
@@ -162,19 +163,20 @@ export const AISettingsModal: React.FC<AISettingsModalProps> = ({ isOpen, onClos
         setSystemPrompt(globalSettings['system_prompt']);
       } else {
         const def = await AIGetDefaultSystemPrompt(language);
-        setSystemPrompt(def);
+        if (!cancelledRef?.current) setSystemPrompt(def);
       }
     } catch (e) {
-      console.error(e);
+      if (!cancelledRef?.current) console.error(e);
     } finally {
-      setLoading(false);
+      if (!cancelledRef?.current) setLoading(false);
     }
   };
 
   useEffect(() => {
-    if (isOpen) {
-      loadData();
-    }
+    if (!isOpen) return;
+    const cancelledRef = { current: false };
+    loadData(cancelledRef);
+    return () => { cancelledRef.current = true; };
   }, [isOpen, selectedType, language]);
 
   const handleFetchModels = async () => {

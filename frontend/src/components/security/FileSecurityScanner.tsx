@@ -205,6 +205,11 @@ export const FileSecurityScanner: React.FC<FileSecurityScannerProps> = ({ server
   const [copiedPath, setCopiedPath] = useState<string | null>(null);
 
   useEffect(() => {
+    setScanResult(null);
+    setDiffResult(null);
+    setScanError(null);
+    setViewingFile(null);
+    setScanProgress(null);
     if (serverId) {
       loadSites();
       loadExclusions();
@@ -505,29 +510,31 @@ export const FileSecurityScanner: React.FC<FileSecurityScannerProps> = ({ server
   };
 
   const copyToClipboard = (text: string) => {
-    navigator.clipboard.writeText(text);
+    navigator.clipboard.writeText(text).catch(() => {});
     setCopiedPath(text);
     setTimeout(() => setCopiedPath(null), 2000);
   };
 
   const removePathFromResults = (filePath: string) => {
-    if (scanResult) {
-      setScanResult(new security.ScanFilesResult({
-        ...scanResult,
-        files: (scanResult.files || []).filter((f) => f.path !== filePath),
-        scanned_count: Math.max(0, (scanResult.scanned_count || 1) - 1),
-      }));
-    }
-    if (diffResult) {
-      setDiffResult(new security.SnapshotDiffResult({
-        ...diffResult,
-        added_files: (diffResult.added_files || []).filter((f) => f.path !== filePath),
-        modified_files: (diffResult.modified_files || []).filter((f) => f.path !== filePath),
-      }));
-    }
-    if (viewingFile && viewingFile.path === filePath) {
-      setViewingFile(null);
-    }
+    setScanResult((prev) =>
+      prev
+        ? new security.ScanFilesResult({
+            ...prev,
+            files: (prev.files || []).filter((f) => f.path !== filePath),
+            scanned_count: Math.max(0, (prev.scanned_count || 1) - 1),
+          })
+        : null
+    );
+    setDiffResult((prev) =>
+      prev
+        ? new security.SnapshotDiffResult({
+            ...prev,
+            added_files: (prev.added_files || []).filter((f) => f.path !== filePath),
+            modified_files: (prev.modified_files || []).filter((f) => f.path !== filePath),
+          })
+        : null
+    );
+    setViewingFile((prev) => (prev && prev.path === filePath ? null : prev));
   };
 
   const handleQuarantineFile = async (file: security.ScannedFile) => {
@@ -576,37 +583,57 @@ export const FileSecurityScanner: React.FC<FileSecurityScannerProps> = ({ server
     }
   };
 
-  const handleBulkExclusion = async (paths: string[]) => {
-    for (const p of paths) {
-      await AddFileExclusion(serverId, p, t('fileScanner.addExclusionReasonDefault'));
-    }
-    await loadExclusions();
-    if (scanResult) {
+  const handleBulkExclusion = async (paths: string[]): Promise<boolean> => {
+    try {
+      for (const p of paths) {
+        await AddFileExclusion(serverId, p, t('fileScanner.addExclusionReasonDefault'));
+      }
+      await loadExclusions();
       const pathSet = new Set(paths);
-      setScanResult(new security.ScanFilesResult({
-        ...scanResult,
-        files: (scanResult.files || []).map((f) => (pathSet.has(f.path) ? { ...f, is_excluded: true } : f)),
-      }));
+      setScanResult((prev) =>
+        prev
+          ? new security.ScanFilesResult({
+              ...prev,
+              files: (prev.files || []).map((f) => (pathSet.has(f.path) ? { ...f, is_excluded: true } : f)),
+            })
+          : null
+      );
+      showToast('success', t('fileScanner.exclusionAddedToast'));
+      return true;
+    } catch (err: unknown) {
+      showToast('error', t('fileScanner.addExclusionError', { error: getErrorMessage(err) }));
+      return false;
     }
-    showToast('success', t('fileScanner.exclusionAddedToast'));
   };
 
-  const handleBulkQuarantine = async (files: security.ScannedFile[]) => {
-    for (const f of files) {
-      await QuarantineSecurityFile(serverId, f.path, (f.reasons || []).join('; '));
-      removePathFromResults(f.path);
+  const handleBulkQuarantine = async (files: security.ScannedFile[]): Promise<boolean> => {
+    try {
+      for (const f of files) {
+        await QuarantineSecurityFile(serverId, f.path, (f.reasons || []).join('; '));
+        removePathFromResults(f.path);
+      }
+      await loadQuarantine();
+      showToast('success', t('fileScanner.quarantinedToast'));
+      return true;
+    } catch (err: unknown) {
+      showToast('error', t('fileScanner.quarantineError', { error: getErrorMessage(err) }));
+      return false;
     }
-    await loadQuarantine();
-    showToast('success', t('fileScanner.quarantinedToast'));
   };
 
-  const handleBulkDelete = async (paths: string[]) => {
+  const handleBulkDelete = async (paths: string[]): Promise<boolean> => {
     if (!(await confirm(t('fileScanner.deleteConfirm', { path: `${paths.length} files` }), { danger: true, confirmLabel: t('common.delete') }))) {
-      return;
+      return false;
     }
-    for (const p of paths) {
-      await DeleteSecurityFile(serverId, p);
-      removePathFromResults(p);
+    try {
+      for (const p of paths) {
+        await DeleteSecurityFile(serverId, p);
+        removePathFromResults(p);
+      }
+      return true;
+    } catch (err: unknown) {
+      showToast('error', t('fileScanner.deleteFileError', { error: getErrorMessage(err) }));
+      return false;
     }
   };
 
@@ -947,7 +974,7 @@ export const FileSecurityScanner: React.FC<FileSecurityScannerProps> = ({ server
               </span>
             </div>
             <button
-              onClick={() => CancelSecurityScan()}
+              onClick={() => CancelSecurityScan().catch(() => {})}
               className="px-2.5 py-1 rounded bg-rose-500/15 hover:bg-rose-500/25 text-rose-300 border border-rose-500/30 text-[11px] font-semibold transition cursor-pointer"
             >
               {t('fileScanner.cancelScanBtn')}

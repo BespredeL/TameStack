@@ -117,6 +117,8 @@ export const ToolsManagerModal: React.FC<ToolsManagerModalProps> = ({
     try {
       await onSave(Array.from(disabledSet));
       onClose();
+    } catch {
+      // Error toast/alert is handled by the caller
     } finally {
       setSaving(false);
     }

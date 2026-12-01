@@ -21,7 +21,7 @@ func resolveSiteID(ctx context.Context, database *db.DB, serverID, siteOrDomain 
 	if database == nil {
 		return "", fmt.Errorf("база данных недоступна")
 	}
-	if s, err := database.GetSite(ctx, target); err == nil && s != nil {
+	if s, err := database.GetSite(ctx, target); err == nil && s != nil && s.ServerID == serverID {
 		return s.ID, nil
 	}
 	sites, err := database.ListSites(ctx, serverID)

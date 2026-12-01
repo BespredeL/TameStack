@@ -1,4 +1,4 @@
-﻿package site
+package site
 
 import (
 	"context"
@@ -29,12 +29,19 @@ func UpdateDocumentRootInConfig(vhostContent string, newDocRoot string, isApache
 	}
 
 	applyApache := func() (string, bool) {
-		if !apacheDocRootRegex.MatchString(vhostContent) {
+		docMatch := apacheDocRootRegex.FindString(vhostContent)
+		if docMatch == "" {
 			return "", false
 		}
+		oldDocRoot := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(docMatch), "DocumentRoot"))
+		oldDocRoot = strings.Trim(oldDocRoot, `"'`)
+
 		replacement := fmt.Sprintf("    DocumentRoot %s", newDocRoot)
-		res := apacheDocRootRegex.ReplaceAllString(vhostContent, replacement)
-		res = apacheDirRegex.ReplaceAllString(res, fmt.Sprintf("<Directory %s>", newDocRoot))
+		res := apacheDocRootRegex.ReplaceAllLiteralString(vhostContent, replacement)
+		if oldDocRoot != "" {
+			dirPattern := regexp.MustCompile(`(?m)<Directory\s+["']?` + regexp.QuoteMeta(oldDocRoot) + `["']?\s*>`)
+			res = dirPattern.ReplaceAllLiteralString(res, fmt.Sprintf("<Directory %s>", newDocRoot))
+		}
 		return res, true
 	}
 	applyNginx := func() (string, bool) {
@@ -42,7 +49,7 @@ func UpdateDocumentRootInConfig(vhostContent string, newDocRoot string, isApache
 			return "", false
 		}
 		replacement := fmt.Sprintf("    root %s;", newDocRoot)
-		return nginxRootRegex.ReplaceAllString(vhostContent, replacement), true
+		return nginxRootRegex.ReplaceAllLiteralString(vhostContent, replacement), true
 	}
 
 	if isApache {

@@ -36,20 +36,8 @@ export const FileViewerModal: React.FC<FileViewerModalProps> = ({ file, serverId
         if (!cancelled) setFileSaveError(t('fileScanner.readFileError', { error: getErrorMessage(err) }));
       })
       .finally(() => { if (!cancelled) setIsFileLoading(false); });
-    const handleAnalyzeWithAI = () => {
-    const prompt = t('fileScanner.aiAnalyzePrompt', {
-      path: file.path,
-      content: fileContent.slice(0, 6000),
-    });
-    navigator.clipboard.writeText(prompt);
-    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'i', ctrlKey: true, bubbles: true }));
-  };
-
-  const matchedLineMatch = (file.reasons || []).join(' ').match(/(?:строка|line)\s+(\d+)/i);
-  const matchedLineNum = matchedLineMatch ? parseInt(matchedLineMatch[1], 10) : null;
-
-  return () => { cancelled = true; };
-  }, [file.path, serverId]);
+    return () => { cancelled = true; };
+  }, [file.path, serverId, t]);
 
   const handleSaveFile = async () => {
     setIsSavingFile(true);
@@ -71,7 +59,7 @@ export const FileViewerModal: React.FC<FileViewerModalProps> = ({ file, serverId
       path: file.path,
       content: fileContent.slice(0, 6000),
     });
-    navigator.clipboard.writeText(prompt);
+    navigator.clipboard.writeText(prompt).catch(() => {});
     window.dispatchEvent(new KeyboardEvent('keydown', { key: 'i', ctrlKey: true, bubbles: true }));
   };
 

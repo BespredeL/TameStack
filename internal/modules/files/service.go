@@ -1,4 +1,4 @@
-﻿package files
+package files
 
 import (
 	"context"
@@ -164,7 +164,7 @@ except Exception as e:
 fi
 
 echo "===STAT_START==="
-run_sudo stat -c '%%F|%%s|%%Y|%%a|%%n' "$DIR"/* "$DIR"/.* 2>/dev/null
+run_sudo find "$DIR" -maxdepth 1 -mindepth 1 -exec stat -c '%%F|%%s|%%Y|%%a|%%n' {} + 2>/dev/null || true
 echo "===STAT_END==="
 `, ssh.ShellEscape(remotePath))
 
@@ -499,7 +499,7 @@ func (s *Service) AnalyzeDiskUsage(ctx context.Context, serverID string, targetP
 	}
 
 	// 1. Filesystem partitions (df -B1)
-	dfCmd := "run_sudo df -B1 -x tmpfs -x devtmpfs -x squashfs -x overlay 2>/dev/null || df -B1 2>/dev/null || df -k -P 2>/dev/null"
+	dfCmd := "LC_ALL=C run_sudo df -B1 -x tmpfs -x devtmpfs -x squashfs -x overlay 2>/dev/null || LC_ALL=C df -B1 2>/dev/null || LC_ALL=C df -k -P 2>/dev/null"
 	outDF, _, _, _ := client.NewCommand(dfCmd).WithSudo().Exec(ctx)
 	report.Partitions = parseDFPartitions(string(outDF))
 
@@ -537,7 +537,7 @@ func (s *Service) detectCleanupOptions(ctx context.Context, client *ssh.SSHClien
 echo "===JOURNAL==="
 journalctl --disk-usage 2>/dev/null || echo "0B"
 echo "===APT_CACHE==="
-(du -sb /var/cache/apt/archives 2>/dev/null || du -sk /var/cache/dnf 2>/dev/null || du -sk /var/cache/yum 2>/dev/null || echo "0") | tail -n 1 | awk '{print $1}'
+(du -sb /var/cache/apt/archives 2>/dev/null | tail -n 1 | awk '{print $1}' || (du -sk /var/cache/dnf 2>/dev/null || du -sk /var/cache/yum 2>/dev/null || echo "0") | tail -n 1 | awk '{print $1 * 1024}')
 echo "===OLD_LOGS==="
 find /var/log -type f \( -name "*.gz" -o -name "*.[0-9]" -o -name "*.old" \) -exec du -cb {} + 2>/dev/null | tail -n 1 | awk '{print $1}'
 echo "===TEMP_FILES==="
@@ -687,10 +687,16 @@ func parseByteSizeUnit(s string) int64 {
 
 func parseDFPartitions(output string) []DiskPartition {
 	var partitions []DiskPartition
+	multiplier := int64(1)
 	lines := strings.Split(output, "\n")
 	for _, line := range lines {
 		trimmed := strings.TrimSpace(line)
 		if trimmed == "" || strings.HasPrefix(trimmed, "Filesystem") || strings.HasPrefix(trimmed, "Файловая") {
+			if strings.Contains(trimmed, "1024-blocks") {
+				multiplier = 1024
+			} else if strings.Contains(trimmed, "1B-blocks") || strings.Contains(trimmed, "1-blocks") {
+				multiplier = 1
+			}
 			continue
 		}
 		fields := strings.Fields(trimmed)
@@ -704,12 +710,9 @@ func parseDFPartitions(output string) []DiskPartition {
 				continue
 			}
 
-			// If blocks were reported in 1K rather than 1B
-			if total < 100*1024*1024 {
-				total *= 1024
-				used *= 1024
-				free *= 1024
-			}
+			total *= multiplier
+			used *= multiplier
+			free *= multiplier
 
 			percent := float64(used) / float64(total) * 100.0
 			partitions = append(partitions, DiskPartition{

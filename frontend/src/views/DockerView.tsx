@@ -167,12 +167,13 @@ export const DockerView: React.FC<DockerViewProps> = ({
   };
 
   useEffect(() => {
+    setStatus(null);
     fetchStatus();
   }, [selectedServerID]);
 
   useEffect(() => {
     fetchTabData();
-  }, [selectedServerID, activeTab, showAllContainers]);
+  }, [selectedServerID, activeTab, showAllContainers, status?.installed]);
 
   const handleContainerAction = async (containerID: string, action: string, force: boolean = false) => {
     if (action === 'remove' && !(await confirm(t('docker.removeConfirm'), { danger: true, confirmLabel: t('common.delete') }))) {

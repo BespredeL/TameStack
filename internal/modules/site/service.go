@@ -1,4 +1,4 @@
-﻿package site
+package site
 
 import (
 	"context"
@@ -621,12 +621,11 @@ func (s *Service) handleCreateSiteTask(ctx context.Context, task *db.TaskRecord,
 		}
 
 		if err := ssh.ValidateIdent(dbName, "database name"); err == nil && ssh.ValidateIdent(dbUser, "database user") == nil {
-			createDBScript := fmt.Sprintf(`mysql <<'SQL_EOF'
-CREATE DATABASE IF NOT EXISTS `+"`%s`"+` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
-CREATE USER IF NOT EXISTS '%s'@'localhost' IDENTIFIED BY '%s';
-GRANT ALL PRIVILEGES ON `+"`%s`.*"+` TO '%s'@'localhost';
-FLUSH PRIVILEGES;
-SQL_EOF`, dbName, dbUser, dbPass, dbName, dbUser)
+			escapedPass := strings.ReplaceAll(dbPass, `\`, `\\`)
+			escapedPass = strings.ReplaceAll(escapedPass, `'`, `\'`)
+			eofMarker := "TAMESTACK_SQL_" + strings.ReplaceAll(uuid.New().String(), "-", "")
+			createDBScript := fmt.Sprintf("mysql <<'%s'\nCREATE DATABASE IF NOT EXISTS `%s` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;\nCREATE USER IF NOT EXISTS '%s'@'localhost' IDENTIFIED BY '%s';\nGRANT ALL PRIVILEGES ON `%s.*` TO '%s'@'localhost';\nFLUSH PRIVILEGES;\n%s",
+				eofMarker, dbName, dbUser, escapedPass, dbName, dbUser, eofMarker)
 
 			if _, stderr, code, err := client.NewCommand(createDBScript).WithSudo().Exec(ctx); err != nil || code != 0 {
 				logger.Warn(fmt.Sprintf("Failed to auto-create database '%s': %s (continuing site provisioning)", dbName, stderr))
@@ -1317,10 +1316,10 @@ fi
 
 	var rawSites []DiscoveredSiteRaw
 	if err := json.Unmarshal([]byte(outStr), &rawSites); err != nil {
-		// If python fails or returned empty, log stderr.
 		if len(stderr) > 0 {
 			return nil, fmt.Errorf("failed to discover sites on server: %s (stderr: %s)", err, string(stderr))
 		}
+		return nil, fmt.Errorf("failed to parse discovered sites JSON: %w", err)
 	}
 
 	// Fetch existing sites in database.

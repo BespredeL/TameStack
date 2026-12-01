@@ -45,11 +45,11 @@ export const SiteLogsTab: React.FC<SiteLogsTabProps> = ({ site }) => {
 
   useEffect(() => {
     loadLogs();
-  }, [site.id]);
+  }, [site.id, logType, logLines, logServer]);
 
   const copyLogs = () => {
     if (!logsOutput) return;
-    navigator.clipboard.writeText(logsOutput);
+    navigator.clipboard.writeText(logsOutput).catch(() => {});
     setIsCopied(true);
     setTimeout(() => setIsCopied(false), 2000);
   };
@@ -59,10 +59,7 @@ export const SiteLogsTab: React.FC<SiteLogsTabProps> = ({ site }) => {
       <div className="flex items-center justify-between">
         <div className="flex items-center gap-2 bg-slate-950 p-1 rounded-xl border border-slate-800 text-xs font-semibold">
           <button
-            onClick={() => {
-              setLogType('error');
-              loadLogs();
-            }}
+            onClick={() => setLogType('error')}
             className={`px-3 py-1 rounded-lg transition ${
               logType === 'error' ? 'bg-rose-500/20 text-rose-300' : 'text-slate-400 hover:text-white'
             }`}
@@ -70,10 +67,7 @@ export const SiteLogsTab: React.FC<SiteLogsTabProps> = ({ site }) => {
             {t('manageSite.logTabError')}
           </button>
           <button
-            onClick={() => {
-              setLogType('access');
-              loadLogs();
-            }}
+            onClick={() => setLogType('access')}
             className={`px-3 py-1 rounded-lg transition ${
               logType === 'access' ? 'bg-indigo-500/20 text-indigo-300' : 'text-slate-400 hover:text-white'
             }`}
@@ -87,10 +81,7 @@ export const SiteLogsTab: React.FC<SiteLogsTabProps> = ({ site }) => {
             <Select
               sizeVariant="sm"
               value={logServer}
-              onChange={(e) => {
-                setLogServer(e.target.value as 'auto' | 'nginx' | 'apache');
-                setTimeout(() => loadLogs(), 0);
-              }}
+              onChange={(e) => setLogServer(e.target.value as 'auto' | 'nginx' | 'apache')}
               title={t('manageSite.logStackTooltip')}
             >
               <option value="auto">{t('manageSite.autoStackOption', { server: site.web_server || 'detect' })}</option>
@@ -102,10 +93,7 @@ export const SiteLogsTab: React.FC<SiteLogsTabProps> = ({ site }) => {
             <Select
               sizeVariant="sm"
               value={logLines}
-              onChange={(e) => {
-                setLogLines(Number(e.target.value));
-                loadLogs();
-              }}
+              onChange={(e) => setLogLines(Number(e.target.value))}
             >
               <option value={50}>{t('manageSite.linesCountOption', { count: 50 })}</option>
               <option value={100}>{t('manageSite.linesCountOption', { count: 100 })}</option>

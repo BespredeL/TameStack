@@ -97,20 +97,22 @@ export const TerminalAIPanel: React.FC<TerminalAIPanelProps> = ({
   }, [messages]);
 
   useEffect(() => {
+    let latestWidth = width;
     const handleMouseMove = (e: MouseEvent) => {
       if (!isResizing || !onResize) return;
       const windowWidth = window.innerWidth;
       const offsetFromRight = windowWidth - e.clientX;
       const maxW = Math.min(900, Math.floor(windowWidth * 0.75));
       const clamped = Math.max(300, Math.min(maxW, offsetFromRight));
+      latestWidth = clamped;
       onResize(clamped);
     };
 
     const handleMouseUp = () => {
       if (isResizing) {
         setIsResizing(false);
-        if (width) {
-          localStorage.setItem('tamestack_terminal_ai_width', String(width));
+        if (latestWidth) {
+          localStorage.setItem('tamestack_terminal_ai_width', String(latestWidth));
         }
       }
     };
@@ -128,11 +130,11 @@ export const TerminalAIPanel: React.FC<TerminalAIPanelProps> = ({
       document.body.style.cursor = '';
       document.body.style.userSelect = '';
     };
-  }, [isResizing, onResize, width]);
+  }, [isResizing, onResize]);
 
   // Initialize or fetch conversation for the active server/terminal
-  const initConversation = async () => {
-    if (!activeTab) return;
+  const initConversation = async (): Promise<string | null> => {
+    if (!activeTab) return null;
     try {
       const list = (await AIListConversations()) as any[];
       const termTitlePrefix = `Terminal: ${activeTab.serverName}`;
@@ -142,8 +144,10 @@ export const TerminalAIPanel: React.FC<TerminalAIPanelProps> = ({
 
       if (existing) {
         setConvId(existing.id);
+        streamConvRef.current = existing.id;
         const msgs = (await AIListMessages(existing.id)) as AIMessageRecord[];
         setMessages(msgs || []);
+        return existing.id;
       } else {
         const sysPrompt = t('ai.terminalPanel.systemPromptInit');
 
@@ -156,12 +160,15 @@ export const TerminalAIPanel: React.FC<TerminalAIPanelProps> = ({
         );
         if (created) {
           setConvId(created.id);
+          streamConvRef.current = created.id;
           setMessages([]);
+          return created.id;
         }
       }
     } catch (e) {
       console.error('Failed to init terminal AI conversation:', e);
     }
+    return null;
   };
 
   useEffect(() => {
@@ -189,9 +196,9 @@ export const TerminalAIPanel: React.FC<TerminalAIPanelProps> = ({
         setIsStreaming(false);
         setStreamingContent('');
         if (streamConvRef.current) {
-          AIListMessages(streamConvRef.current).then((msgs: any) => {
-            setMessages(msgs || []);
-          });
+          AIListMessages(streamConvRef.current)
+            .then((msgs: any) => setMessages(msgs || []))
+            .catch(() => {});
         }
       }
     });
@@ -218,10 +225,10 @@ export const TerminalAIPanel: React.FC<TerminalAIPanelProps> = ({
     const textToSend = (customPrompt || inputPrompt).trim();
     if (!textToSend || isStreaming) return;
 
-    if (!convId) {
-      await initConversation();
+    let currentId = convId || streamConvRef.current;
+    if (!currentId) {
+      currentId = await initConversation();
     }
-    const currentId = convId || streamConvRef.current;
     if (!currentId) return;
 
     let fullPrompt = textToSend;

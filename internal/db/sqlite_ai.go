@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"strings"
 	"time"
 )
 
@@ -156,11 +157,21 @@ func (d *DB) SaveAIProviderConfig(ctx context.Context, c *AIProviderConfigRecord
 	defaultInt := 0
 	if c.IsDefault {
 		defaultInt = 1
-		// If marking default, unmark other defaults.
-		_, _ = d.ExecContext(ctx, `UPDATE ai_provider_configs SET is_default = 0 WHERE id != ?`, c.ID)
 	}
 
-	_, err := d.ExecContext(ctx, `
+	tx, err := d.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	if c.IsDefault {
+		if _, err := tx.ExecContext(ctx, `UPDATE ai_provider_configs SET is_default = 0 WHERE id != ?`, c.ID); err != nil {
+			return err
+		}
+	}
+
+	_, err = tx.ExecContext(ctx, `
 		INSERT INTO ai_provider_configs (id, provider_type, name, base_url, api_key_encrypted, is_enabled, is_default, default_model, system_prompt, created_at, updated_at)
 		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(id) DO UPDATE SET
@@ -174,7 +185,10 @@ func (d *DB) SaveAIProviderConfig(ctx context.Context, c *AIProviderConfigRecord
 			system_prompt = excluded.system_prompt,
 			updated_at = excluded.updated_at
 	`, c.ID, c.ProviderType, c.Name, c.BaseURL, c.APIKeyEncrypted, enabledInt, defaultInt, c.DefaultModel, c.SystemPrompt, c.CreatedAt, c.UpdatedAt)
-	return err
+	if err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 func (d *DB) DeleteAIProviderConfig(ctx context.Context, id string) error {
@@ -386,15 +400,32 @@ func (d *DB) ListAIMemoryFacts(ctx context.Context, serverID *string) ([]*AIMemo
 	return facts, rows.Err()
 }
 
+func buildFTS5Query(raw string) string {
+	fields := strings.Fields(strings.TrimSpace(raw))
+	if len(fields) == 0 {
+		return ""
+	}
+	quoted := make([]string, 0, len(fields))
+	for _, f := range fields {
+		clean := strings.ReplaceAll(f, `"`, `""`)
+		quoted = append(quoted, `"`+clean+`"`)
+	}
+	return strings.Join(quoted, " ")
+}
+
 func (d *DB) SearchAIMemory(ctx context.Context, query string, serverID *string, limit int) ([]*AIMemoryFactRecord, error) {
 	if limit <= 0 {
 		limit = 10
+	}
+	ftsQuery := buildFTS5Query(query)
+	if ftsQuery == "" {
+		return []*AIMemoryFactRecord{}, nil
 	}
 
 	// FTS match query.
 	ftsRows, err := d.QueryContext(ctx, `
 		SELECT fact_id FROM ai_memory_fts WHERE ai_memory_fts MATCH ? ORDER BY rank LIMIT ?
-	`, query, limit*2)
+	`, ftsQuery, limit*2)
 	if err != nil {
 		return nil, err
 	}

@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { getErrorMessage } from '../utils/errors';
 import { useServerData } from '../hooks/useServerData';
 import {
@@ -146,25 +146,32 @@ export const PHPView: React.FC<PHPViewProps> = ({
 
   // Load handlers
   useEffect(() => {
-    if (selectedServer) {
-      DetectPHPHandlers(selectedServer.id)
-        .then((h) => setHandlers(h || []))
-        .catch(() => setHandlers([]));
-    }
+    if (!selectedServer) return;
+    let cancelled = false;
+    DetectPHPHandlers(selectedServer.id)
+      .then((h) => { if (!cancelled) setHandlers(h || []); })
+      .catch(() => { if (!cancelled) setHandlers([]); });
+    return () => { cancelled = true; };
   }, [selectedServer]);
 
   // Load pools
+  const poolsGenRef = useRef(0);
   const fetchPools = async () => {
     if (!selectedServer || !selectedVersionStr) return;
+    const gen = ++poolsGenRef.current;
     setLoadingPools(true);
     try {
       const data = await ListPHPPools(selectedServer.id, selectedVersionStr);
+      if (gen !== poolsGenRef.current) return;
       setPools(data || []);
     } catch (err: unknown) {
+      if (gen !== poolsGenRef.current) return;
       console.error(err);
       setPools([]);
     } finally {
-      setLoadingPools(false);
+      if (gen === poolsGenRef.current) {
+        setLoadingPools(false);
+      }
     }
   };
 
@@ -368,7 +375,7 @@ export const PHPView: React.FC<PHPViewProps> = ({
     return () => {
       if (typeof unregister === 'function') unregister();
     };
-  }, [selectedServerID, fetchPHPStatus]);
+  }, [selectedServerID, selectedVersionStr, fetchPHPStatus]);
 
   if (servers.length === 0) {
     return (

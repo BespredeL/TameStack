@@ -56,6 +56,7 @@ type Engine struct {
 	workerCount int
 	isStarted   bool
 	isStopped   bool
+	sendMu      sync.RWMutex
 	wg          sync.WaitGroup
 }
 
@@ -125,7 +126,9 @@ func (e *Engine) Stop(ctx context.Context) error {
 	for _, cancel := range cancels {
 		cancel()
 	}
+	e.sendMu.Lock()
 	close(e.taskQueue)
+	e.sendMu.Unlock()
 
 	done := make(chan struct{})
 	go func() {
@@ -394,6 +397,9 @@ func (e *Engine) refuseStopped() error {
 // enqueue hands a persisted task to a worker. It reports false once the engine is
 // stopping, because the queue is closed and sending to it would panic.
 func (e *Engine) enqueue(task *db.TaskRecord) bool {
+	e.sendMu.RLock()
+	defer e.sendMu.RUnlock()
+
 	e.mu.Lock()
 	stopping := e.isStopped
 	e.mu.Unlock()
@@ -463,6 +469,7 @@ func (e *Engine) executeTask(task *db.TaskRecord) {
 		parent = context.Background()
 	}
 	ctx, cancel := context.WithCancel(parent)
+	defer cancel()
 	e.mu.Lock()
 	e.cancelFuncs[task.ID] = cancel
 	handler := e.handlers[task.OperationType]

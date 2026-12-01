@@ -330,8 +330,8 @@ export const AIView: React.FC<AIViewProps> = ({
     });
 
     const unError = EventsOn('ai:stream:error', (data: AIStreamErrorPayload) => {
-      setIsStreaming(false);
       if (!data || data.conversation_id === streamConvRef.current) {
+        setIsStreaming(false);
         alert(t('ai.errorPrefix', { error: data?.error || 'unknown' }));
       }
     });
@@ -354,6 +354,7 @@ export const AIView: React.FC<AIViewProps> = ({
   };
 
   const selectConversation = async (convID: string, list?: AIConversationRecord[]) => {
+    streamConvRef.current = convID;
     setActiveConvId(convID);
     setStreamingContent('');
     setIsStreaming(false);
@@ -380,12 +381,10 @@ export const AIView: React.FC<AIViewProps> = ({
       )) as AIConversationRecord;
 
       if (newConv) {
-        setConversations((prev) => {
-          const next = [newConv, ...prev];
-          conversationsRef.current = next;
-          return next;
-        });
-        selectConversation(newConv.id, [newConv, ...conversationsRef.current]);
+        const next = [newConv, ...conversationsRef.current];
+        conversationsRef.current = next;
+        setConversations(next);
+        selectConversation(newConv.id, next);
       }
     } catch (e) {
       console.error('Failed to create conversation:', e);
@@ -397,7 +396,8 @@ export const AIView: React.FC<AIViewProps> = ({
     if (!(await confirm(t('ai.deleteChatConfirm'), { danger: true, confirmLabel: t('common.delete') }))) return;
     try {
       await AIDeleteConversation(convID);
-      const filtered = conversations.filter((c) => c.id !== convID);
+      const filtered = conversationsRef.current.filter((c) => c.id !== convID);
+      conversationsRef.current = filtered;
       setConversations(filtered);
       if (activeConvId === convID) {
         if (filtered.length > 0) {

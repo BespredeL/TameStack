@@ -250,7 +250,7 @@ fi
 
 				grepOut, _ := s.execCmd(ctx, client, grepCmd)
 				if grepOut != "" {
-					gScanner := bufio.NewScanner(strings.NewReader(grepOut))
+					gScanner := newLineScanner(grepOut)
 					for gScanner.Scan() {
 						gLine := gScanner.Text()
 						parts := strings.SplitN(gLine, ":", 3)
@@ -281,7 +281,7 @@ fi
 					)
 					csOut, _ := s.execCmd(ctx, client, csGrepCmd)
 					if csOut != "" {
-						csScanner := bufio.NewScanner(strings.NewReader(csOut))
+						csScanner := newLineScanner(csOut)
 						for csScanner.Scan() {
 							csLine := csScanner.Text()
 							parts := strings.SplitN(csLine, ":", 3)
@@ -1221,7 +1221,7 @@ fi
 				)
 				grepOut, _ := s.execCmd(ctx, client, grepCmd)
 				if grepOut != "" {
-					gScanner := bufio.NewScanner(strings.NewReader(grepOut))
+					gScanner := newLineScanner(grepOut)
 					for gScanner.Scan() {
 						parts := strings.SplitN(gScanner.Text(), ":", 3)
 						if len(parts) >= 3 {
@@ -1250,7 +1250,7 @@ fi
 					)
 					csOut, _ := s.execCmd(ctx, client, csGrepCmd)
 					if csOut != "" {
-						csScanner := bufio.NewScanner(strings.NewReader(csOut))
+						csScanner := newLineScanner(csOut)
 						for csScanner.Scan() {
 							parts := strings.SplitN(csScanner.Text(), ":", 3)
 							if len(parts) >= 3 {
@@ -1409,6 +1409,12 @@ func formatByteSize(b int64) string {
 		exp++
 	}
 	return fmt.Sprintf("%.1f %cB", float64(b)/float64(div), "KMGTPE"[exp])
+}
+
+func newLineScanner(input string) *bufio.Scanner {
+	sc := bufio.NewScanner(strings.NewReader(input))
+	sc.Buffer(make([]byte, 64*1024), 1024*1024)
+	return sc
 }
 
 func appendUnique(slice []string, val string) []string {

@@ -182,13 +182,13 @@ fi
 // SetSudoPassword updates the cached sudo password.
 func (c *SSHClient) SetSudoPassword(pass string) {
 	c.mu.Lock()
-	defer c.mu.Unlock()
 	if pass == c.sudoPassword {
+		c.mu.Unlock()
 		return
 	}
 	c.sudoPassword = pass
-	c.sudoAskpass = ""
-	c.askpassDir = ""
+	c.mu.Unlock()
+	c.removeAskpass()
 }
 
 // GetSudoPassword returns the cached sudo password.
@@ -382,7 +382,6 @@ func (c *SSHClient) execRaw(ctx context.Context, cmd string, stdin io.Reader) (s
 		// The runner goroutine may still be writing into the buffers; wait for it
 		// to finish before reading them, otherwise the caller races with session.Run.
 		<-errChan
-		c.removeAskpass()
 		return stdoutBuf.Bytes(), stderrBuf.Bytes(), -1, ctx.Err()
 	case runErr := <-errChan:
 		if runErr != nil {
@@ -546,6 +545,8 @@ func (c *SSHClient) sudoReadScript(remotePath string) string {
 	return fmt.Sprintf(`%s
 if $SUDO test -f %s; then
     $SUDO head -c 10485760 %s 2>/dev/null
+else
+    exit 1
 fi
 `, c.SudoHeader(), quoted, quoted)
 }
@@ -567,6 +568,9 @@ func (c *SSHClient) WriteFile(ctx context.Context, remotePath string, content []
 
 	f, openErr := sc.OpenFile(filepath.ToSlash(remotePath), os.O_WRONLY|os.O_CREATE|os.O_TRUNC)
 	if openErr != nil || mkdirErr != nil {
+		if openErr == nil && f != nil {
+			_ = f.Close()
+		}
 		// Fallback for permission-denied directories or root-owned files:
 		// Write to a temporary file in /tmp and copy it into place through the sudo wrapper
 		tmpName := fmt.Sprintf("/tmp/.sh_write_%d_%d", time.Now().UnixNano(), os.Getpid())
@@ -581,6 +585,7 @@ func (c *SSHClient) WriteFile(ctx context.Context, remotePath string, content []
 				if execErr == nil && code == 0 {
 					return nil
 				}
+				_ = sc.Remove(tmpName)
 				return fmt.Errorf("failed to write %s: %s %s", remotePath, string(out), string(stderr))
 			}
 			_ = sc.Remove(tmpName)

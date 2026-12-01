@@ -64,6 +64,7 @@ export const DatabasesView: React.FC<DatabasesViewProps> = ({
     setSelectedServerId: setSelectedServerID,
     setPageLoading,
   } = useServer();
+  const { maskDatabase, maskUser, maskHost } = usePrivacy();
   const [instances, setInstances] = useState<database.DatabaseInstanceInfo[]>([]);
   const [selectedEngine, setSelectedEngine] = useState<string>('mysql');
   const [activeTab, setActiveTab] = useState<'databases' | 'users'>('databases');
@@ -158,6 +159,9 @@ export const DatabasesView: React.FC<DatabasesViewProps> = ({
   };
 
   useEffect(() => {
+    setInstances([]);
+    setDatabasesList([]);
+    setUsersList([]);
     fetchInstances();
   }, [selectedServerID]);
 
@@ -192,7 +196,7 @@ export const DatabasesView: React.FC<DatabasesViewProps> = ({
     return () => {
       if (typeof cleanup === 'function') cleanup();
     };
-  }, [selectedServerID]);
+  }, [selectedServerID, selectedEngine]);
 
   const handleControlService = async (engine: string, action: string) => {
     if (action === 'stop' && !(await confirm(t('databases.stopConfirm', { engine: engine.toUpperCase() }), { danger: true }))) {
@@ -260,7 +264,6 @@ export const DatabasesView: React.FC<DatabasesViewProps> = ({
   }
 
   const selectedServer = servers.find((s) => s.id === selectedServerID);
-  const { maskDatabase, maskUser, maskHost } = usePrivacy();
   const selectedInstance = instances.find((i) => i.engine === selectedEngine);
   const filteredDatabases = databasesList.filter((d) =>
     d.name.toLowerCase().includes(searchQuery.toLowerCase())

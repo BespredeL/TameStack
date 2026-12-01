@@ -83,11 +83,13 @@ func (a *App) AISaveGlobalSettings(settings map[string]string) error {
 
 // AIGetDefaultSystemPrompt returns the baseline system prompt text for the specified language.
 func (a *App) AIGetDefaultSystemPrompt(lang string) string {
-	if strings.TrimSpace(lang) == "" {
+	if strings.TrimSpace(lang) == "" && !a.dbLocked.Load() {
+		a.sealMu.Lock()
 		if a.database != nil {
 			saved, _ := a.database.GetAIGlobalSetting(a.ctx, "app_language")
 			lang = saved
 		}
+		a.sealMu.Unlock()
 	}
 	return aiContext.GetDefaultSystemPrompt(lang)
 }
@@ -99,6 +101,11 @@ func (a *App) AISetAppLanguage(lang string) error {
 		trimmed = "ru"
 	}
 	i18n.SetLanguage(trimmed)
+	if a.dbLocked.Load() {
+		return nil
+	}
+	a.sealMu.Lock()
+	defer a.sealMu.Unlock()
 	if a.database != nil {
 		return a.database.SetAIGlobalSetting(a.ctx, "app_language", trimmed)
 	}
@@ -150,7 +157,9 @@ func (a *App) AIStreamMessageWithContext(convID string, userPrompt string, uiCtx
 		return fmt.Errorf("генерация ответа для этого диалога уже выполняется")
 	}
 
+	a.bgWg.Add(1)
 	go func() {
+		defer a.bgWg.Done()
 		defer a.aiStreamingConvs.Delete(convID)
 
 		var errEmitted bool

@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net"
 	"sort"
 	"strconv"
 	"strings"
@@ -673,7 +674,7 @@ fail2ban-client -t 2>&1 || sudo fail2ban-client -t 2>&1
 	testOut, testErr := s.execCmd(ctx, client, testCmd)
 	if testErr != nil || strings.Contains(strings.ToLower(testOut), "error") || strings.Contains(strings.ToLower(testOut), "failed") {
 		logger.Warn(fmt.Sprintf("Синтаксическая проверка вернула предупреждение или ошибку: %s", testOut))
-		if strings.Contains(strings.ToLower(testOut), "error") {
+		if testErr != nil || strings.Contains(strings.ToLower(testOut), "error") {
 			rollbackScript := fmt.Sprintf(`
 if [ -f %s.bak ]; then
     mv %s.bak %s
@@ -852,10 +853,23 @@ func (s *Service) BanIP(ctx context.Context, req BanIPRequest) (*db.TaskRecord, 
 	return s.engine.Submit(req.ServerID, "security_fail2ban_ban", title, string(payload))
 }
 
+func validateFail2banJailAndIP(jail, ip string) error {
+	if err := ssh.ValidateToken(jail, "jail"); err != nil {
+		return err
+	}
+	if net.ParseIP(strings.TrimSpace(ip)) == nil {
+		return fmt.Errorf("некорректный IP-адрес: %q", ip)
+	}
+	return nil
+}
+
 func (s *Service) handleFail2banBanTask(ctx context.Context, task *db.TaskRecord, logger tasks.TaskLogger) (string, error) {
 	var req BanIPRequest
 	if err := json.Unmarshal([]byte(task.Payload), &req); err != nil {
 		return "", fmt.Errorf("ошибка парсинга payload: %w", err)
+	}
+	if err := validateFail2banJailAndIP(req.Jail, req.IP); err != nil {
+		return "", err
 	}
 
 	client, _, err := s.getSSHClient(ctx, req.ServerID)
@@ -864,10 +878,11 @@ func (s *Service) handleFail2banBanTask(ctx context.Context, task *db.TaskRecord
 	}
 
 	logger.SetStep("Блокировка IP", 50)
+	ej, ei := ssh.ShellEscape(req.Jail), ssh.ShellEscape(strings.TrimSpace(req.IP))
 	cmd := fmt.Sprintf(`
 export PATH=$PATH:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 fail2ban-client set %s banip %s 2>/dev/null || sudo fail2ban-client set %s banip %s 2>/dev/null
-`, req.Jail, req.IP, req.Jail, req.IP)
+`, ej, ei, ej, ei)
 
 	out, err := s.execCmd(ctx, client, cmd)
 	if err != nil {
@@ -894,6 +909,9 @@ func (s *Service) handleFail2banUnbanTask(ctx context.Context, task *db.TaskReco
 	if err := json.Unmarshal([]byte(task.Payload), &req); err != nil {
 		return "", fmt.Errorf("ошибка парсинга payload: %w", err)
 	}
+	if err := validateFail2banJailAndIP(req.Jail, req.IP); err != nil {
+		return "", err
+	}
 
 	client, _, err := s.getSSHClient(ctx, req.ServerID)
 	if err != nil {
@@ -901,10 +919,11 @@ func (s *Service) handleFail2banUnbanTask(ctx context.Context, task *db.TaskReco
 	}
 
 	logger.SetStep("Разблокировка IP", 50)
+	ej, ei := ssh.ShellEscape(req.Jail), ssh.ShellEscape(strings.TrimSpace(req.IP))
 	cmd := fmt.Sprintf(`
 export PATH=$PATH:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 fail2ban-client set %s unbanip %s 2>/dev/null || sudo fail2ban-client set %s unbanip %s 2>/dev/null
-`, req.Jail, req.IP, req.Jail, req.IP)
+`, ej, ei, ej, ei)
 	out, err := s.execCmd(ctx, client, cmd)
 	if err != nil {
 		return "", fmt.Errorf("ошибка разблокировки: %w: %s", err, out)

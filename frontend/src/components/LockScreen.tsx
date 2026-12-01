@@ -3,8 +3,10 @@ import { getErrorMessage } from '../utils/errors';
 
 import { Unlock, Eye, EyeOff, AlertTriangle, Loader2, ShieldCheck } from 'lucide-react';
 import { UnlockVault } from '../../wailsjs/go/main/App';
+import { BrowserOpenURL } from '../../wailsjs/runtime/runtime';
 import { useTranslation } from '../i18n/LanguageContext';
 import logoIcon from '../assets/images/logo.png';
+import pkg from '../../package.json';
 
 interface LockScreenProps {
   onUnlocked: () => void;
@@ -145,6 +147,18 @@ export const LockScreen: React.FC<LockScreenProps> = ({ onUnlocked, reason }) =>
             {t('vault.encryptionNotice')}
           </p>
         </div>
+      </div>
+
+      <div className="relative mt-4 flex items-center justify-center gap-2 text-[11px] text-slate-500">
+        <span className="font-mono">TameStack v{pkg.version}</span>
+        <span>•</span>
+        <button
+          type="button"
+          onClick={() => BrowserOpenURL('https://github.com/BespredeL/TameStack')}
+          className="hover:text-indigo-400 transition-colors cursor-pointer"
+        >
+          BespredeL
+        </button>
       </div>
     </div>
   );

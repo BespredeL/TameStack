@@ -17,7 +17,7 @@ var (
 func ReplaceFastCGISocketPath(vhostContent string, socketPath string) (string, error) {
 	newDirective := fmt.Sprintf("fastcgi_pass unix:%s;", socketPath)
 	if nginxFastcgiRegex.MatchString(vhostContent) {
-		return nginxFastcgiRegex.ReplaceAllString(vhostContent, newDirective), nil
+		return nginxFastcgiRegex.ReplaceAllLiteralString(vhostContent, newDirective), nil
 	}
 
 	// If no fastcgi_pass exists yet, insert into location ~ \.php$ if present.

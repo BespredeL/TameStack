@@ -1,4 +1,4 @@
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useEffect } from 'react';
 import { AlertTriangle, ShieldAlert, CheckCircle2, Check, Copy, Edit3, Shield, Trash2, Archive, Download, ArrowUpDown } from 'lucide-react';
 import { security } from '../../../wailsjs/go/models';
 import { useTranslation } from '../../i18n/LanguageContext';
@@ -20,9 +20,9 @@ interface ScanResultsTableProps {
   onQuickExclusion: (path: string) => void;
   onQuarantine: (file: security.ScannedFile) => void;
   onDelete: (path: string) => void;
-  onBulkExclusion: (paths: string[]) => Promise<void>;
-  onBulkQuarantine: (files: security.ScannedFile[]) => Promise<void>;
-  onBulkDelete: (paths: string[]) => Promise<void>;
+  onBulkExclusion: (paths: string[]) => Promise<boolean>;
+  onBulkQuarantine: (files: security.ScannedFile[]) => Promise<boolean>;
+  onBulkDelete: (paths: string[]) => Promise<boolean>;
   onExportReport: () => void;
 }
 
@@ -49,6 +49,10 @@ export const ScanResultsTable: React.FC<ScanResultsTableProps> = ({
   const { t } = useTranslation();
   const [sortBy, setSortBy] = useState<ScanSortField>('threat');
   const [selectedPaths, setSelectedPaths] = useState<Set<string>>(new Set());
+
+  useEffect(() => {
+    setSelectedPaths(new Set());
+  }, [scanResult]);
 
   const excludedCount = (scanResult.files || []).filter((f) => f.is_excluded).length;
 
@@ -224,8 +228,9 @@ export const ScanResultsTable: React.FC<ScanResultsTableProps> = ({
           <div className="flex items-center gap-2">
             <button
               onClick={async () => {
-                await onBulkExclusion(Array.from(selectedPaths));
-                setSelectedPaths(new Set());
+                if (await onBulkExclusion(Array.from(selectedPaths))) {
+                  setSelectedPaths(new Set());
+                }
               }}
               className="px-2.5 py-1 rounded bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-300 border border-emerald-500/30 flex items-center gap-1 transition cursor-pointer"
             >
@@ -234,8 +239,9 @@ export const ScanResultsTable: React.FC<ScanResultsTableProps> = ({
             </button>
             <button
               onClick={async () => {
-                await onBulkQuarantine(selectedFilesList);
-                setSelectedPaths(new Set());
+                if (await onBulkQuarantine(selectedFilesList)) {
+                  setSelectedPaths(new Set());
+                }
               }}
               className="px-2.5 py-1 rounded bg-amber-500/15 hover:bg-amber-500/25 text-amber-300 border border-amber-500/30 flex items-center gap-1 transition cursor-pointer"
             >
@@ -244,8 +250,9 @@ export const ScanResultsTable: React.FC<ScanResultsTableProps> = ({
             </button>
             <button
               onClick={async () => {
-                await onBulkDelete(Array.from(selectedPaths));
-                setSelectedPaths(new Set());
+                if (await onBulkDelete(Array.from(selectedPaths))) {
+                  setSelectedPaths(new Set());
+                }
               }}
               className="px-2.5 py-1 rounded bg-rose-500/15 hover:bg-rose-500/25 text-rose-300 border border-rose-500/30 flex items-center gap-1 transition cursor-pointer"
             >

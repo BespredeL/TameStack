@@ -99,6 +99,8 @@ type App struct {
 	dbLocked  atomic.Bool
 	dbSession *databaseSession
 	sealMu    sync.Mutex
+	bgWg      sync.WaitGroup
+	bgCancel  context.CancelFunc
 
 	updateService    *update.Service
 	updateInstalling atomic.Bool
@@ -278,11 +280,21 @@ func (a *App) startRuntime() {
 		}
 	})
 
+	bgCtx, bgCancel := context.WithCancel(ctx)
+	a.sealMu.Lock()
+	if a.bgCancel != nil {
+		a.bgCancel()
+	}
+	a.bgCancel = bgCancel
+	a.sealMu.Unlock()
+
 	// Background watcher for inactivity auto-lock.
-	go a.startVaultAutoLockWatcher(ctx)
+	a.bgWg.Add(1)
+	go a.startVaultAutoLockWatcher(bgCtx)
 
 	if a.dbSession != nil {
-		go a.startContainerCheckpointWatcher(ctx)
+		a.bgWg.Add(1)
+		go a.startContainerCheckpointWatcher(bgCtx)
 	}
 }
 
@@ -299,6 +311,7 @@ func recoverBackground(name string) {
 }
 
 func (a *App) startVaultAutoLockWatcher(ctx context.Context) {
+	defer a.bgWg.Done()
 	defer recoverBackground("vault auto-lock watcher")
 	ticker := time.NewTicker(15 * time.Second)
 	defer ticker.Stop()
@@ -309,8 +322,14 @@ func (a *App) startVaultAutoLockWatcher(ctx context.Context) {
 			return
 		case <-ticker.C:
 			if a.vault.HasMasterPassword() && !a.vault.IsLocked() {
-				autoLockStr, err := a.database.GetVaultSetting("auto_lock_minutes")
-				if err == nil && shouldAutoLock(time.Now(), a.vault.LastActivity(), autoLockStr) {
+				a.sealMu.Lock()
+				var autoLockStr string
+				var err error
+				if a.database != nil {
+					autoLockStr, err = a.database.GetVaultSetting("auto_lock_minutes")
+				}
+				a.sealMu.Unlock()
+				if err == nil && autoLockStr != "" && shouldAutoLock(time.Now(), a.vault.LastActivity(), autoLockStr) {
 					a.vault.Lock()
 					if a.ctx != nil {
 						wailsRuntime.EventsEmit(a.ctx, "vault:locked")
@@ -352,6 +371,15 @@ func (a *App) shutdown(ctx context.Context) {
 	if a.pool != nil {
 		a.pool.CloseAll()
 	}
+
+	a.sealMu.Lock()
+	cancelBg := a.bgCancel
+	a.bgCancel = nil
+	a.sealMu.Unlock()
+	if cancelBg != nil {
+		cancelBg()
+	}
+	a.bgWg.Wait()
 
 	a.sealMu.Lock()
 	sealErr := error(nil)
@@ -417,6 +445,12 @@ type dbFingerprint struct {
 }
 
 func (a *App) readDBFingerprint(ctx context.Context) dbFingerprint {
+	a.sealMu.Lock()
+	defer a.sealMu.Unlock()
+	return a.readDBFingerprintLocked(ctx)
+}
+
+func (a *App) readDBFingerprintLocked(ctx context.Context) dbFingerprint {
 	fp := dbFingerprint{}
 	if a.database != nil {
 		fp.changes, _ = a.database.ChangeCounter(ctx)
@@ -438,6 +472,7 @@ func dbChangedSince(cur, last dbFingerprint) bool {
 // startContainerCheckpointWatcher bounds plaintext exposure after crashes by
 // periodically re-sealing the container while the app is running.
 func (a *App) startContainerCheckpointWatcher(ctx context.Context) {
+	defer a.bgWg.Done()
 	defer recoverBackground("container checkpoint watcher")
 	ticker := time.NewTicker(60 * time.Second)
 	defer ticker.Stop()
@@ -459,7 +494,7 @@ func (a *App) startContainerCheckpointWatcher(ctx context.Context) {
 			}
 			// Fingerprint is taken before the seal: writes landing during the
 			// seal keep the counter ahead, so the next tick re-seals them.
-			pre := a.readDBFingerprint(ctx)
+			pre := a.readDBFingerprintLocked(ctx)
 			err := a.sealDatabaseLocked()
 			a.sealMu.Unlock()
 			if err != nil {

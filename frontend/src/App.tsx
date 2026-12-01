@@ -140,7 +140,7 @@ export const App: React.FC = () => {
 
     window.addEventListener('keydown', handleGlobalKeyDown);
     return () => window.removeEventListener('keydown', handleGlobalKeyDown);
-  }, []);
+  }, [isVaultChecking, vaultStatus?.has_master_password, vaultStatus?.is_locked]);
 
   const handleOpenAddServer = () => {
     setServerToEdit(null);

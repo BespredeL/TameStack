@@ -66,24 +66,27 @@ export const PackagesView: React.FC<PackagesViewProps> = ({ onOpenAddServer }) =
   const [newPkgInput, setNewPkgInput] = useState('');
 
   // Concurrency guards
-  const isFetchingInstalledRef = useRef(false);
+  const installedReqGenRef = useRef(0);
 
   const loadInstalled = useCallback(async (query: string = '') => {
-    if (!activeServerId || isFetchingInstalledRef.current) return;
-    isFetchingInstalledRef.current = true;
+    if (!activeServerId) return;
+    const gen = ++installedReqGenRef.current;
     setLoading(true);
     setError(null);
     setPageLoading(true, t('packages.loadingPackages'));
     try {
       const res = await ListInstalledPackages(activeServerId, query);
+      if (gen !== installedReqGenRef.current) return;
       setInstalledList(res || []);
       setCurrentPage(1);
     } catch (err: unknown) {
+      if (gen !== installedReqGenRef.current) return;
       setError(getErrorMessage(err));
     } finally {
-      isFetchingInstalledRef.current = false;
-      setLoading(false);
-      setPageLoading(false);
+      if (gen === installedReqGenRef.current) {
+        setLoading(false);
+        setPageLoading(false);
+      }
     }
   }, [activeServerId, setPageLoading]);
 
