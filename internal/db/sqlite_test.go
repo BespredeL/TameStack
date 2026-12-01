@@ -170,3 +170,57 @@ func TestFileSecuritySignaturesCRUD(t *testing.T) {
 		t.Fatalf("expected 0 signatures after delete, got %d", len(listAfter))
 	}
 }
+
+func TestFileSecurityQuarantineAndHistoryCRUD(t *testing.T) {
+	tmpDir := t.TempDir()
+	dbPath := filepath.Join(tmpDir, "test_q_h.db")
+
+	database, err := Open(dbPath)
+	if err != nil {
+		t.Fatalf("failed to open db: %v", err)
+	}
+	defer database.Close()
+
+	ctx := context.Background()
+	q := &FileSecurityQuarantineRecord{
+		ID:             "q-1",
+		ServerID:       "srv-1",
+		OriginalPath:   "/var/www/html/shell.php",
+		QuarantinePath: "/var/tmp/.tamestack_quarantine/q-1_shell.php",
+		Permissions:    "644",
+		Owner:          "www-data:www-data",
+		SizeBytes:      1024,
+		Reasons:        "webshell",
+	}
+	if err := database.SaveFileSecurityQuarantine(ctx, q); err != nil {
+		t.Fatalf("failed to save quarantine: %v", err)
+	}
+	qList, err := database.ListFileSecurityQuarantine(ctx, "srv-1")
+	if err != nil || len(qList) != 1 || qList[0].OriginalPath != q.OriginalPath {
+		t.Fatalf("unexpected quarantine list: %+v, err=%v", qList, err)
+	}
+	if err := database.DeleteFileSecurityQuarantine(ctx, "q-1"); err != nil {
+		t.Fatalf("failed to delete quarantine: %v", err)
+	}
+
+	h := &FileSecurityHistoryRecord{
+		ID:          "h-1",
+		ServerID:    "srv-1",
+		ScanType:    "scan",
+		BasePath:    "/var/www",
+		Summary:     "files=10, threats=1",
+		ThreatCount: 1,
+		FilesCount:  10,
+		DurationMs:  150,
+	}
+	if err := database.SaveFileSecurityHistory(ctx, h); err != nil {
+		t.Fatalf("failed to save history: %v", err)
+	}
+	hList, err := database.ListFileSecurityHistory(ctx, "srv-1", 10)
+	if err != nil || len(hList) != 1 || hList[0].ThreatCount != 1 {
+		t.Fatalf("unexpected history list: %+v, err=%v", hList, err)
+	}
+	if err := database.DeleteFileSecurityHistory(ctx, "h-1"); err != nil {
+		t.Fatalf("failed to delete history: %v", err)
+	}
+}

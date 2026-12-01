@@ -124,6 +124,8 @@ export function BackupDatabase(arg1:database.BackupDatabaseRequest):Promise<db.T
 
 export function BanIP(arg1:security.BanIPRequest):Promise<db.TaskRecord>;
 
+export function CancelSecurityScan():Promise<void>;
+
 export function CancelTask(arg1:string):Promise<void>;
 
 export function CaptureSiteFileSnapshot(arg1:string):Promise<siteaudit.Snapshot>;
@@ -208,6 +210,8 @@ export function DeleteFail2banJail(arg1:security.DeleteFail2banJailRequest):Prom
 
 export function DeleteFileExclusion(arg1:string):Promise<void>;
 
+export function DeleteFileSecurityHistory(arg1:string):Promise<void>;
+
 export function DeleteFileSecuritySignature(arg1:string):Promise<void>;
 
 export function DeleteFileSnapshot(arg1:string):Promise<void>;
@@ -219,6 +223,8 @@ export function DeleteMailAlias(arg1:string,arg2:string):Promise<db.TaskRecord>;
 export function DeleteMailbox(arg1:string,arg2:string):Promise<db.TaskRecord>;
 
 export function DeletePHPPool(arg1:string,arg2:string,arg3:string):Promise<void>;
+
+export function DeleteQuarantinedFile(arg1:string):Promise<void>;
 
 export function DeleteRemoteEntry(arg1:files.DeleteEntryRequest):Promise<void>;
 
@@ -392,6 +398,8 @@ export function ListDockerVolumes(arg1:string):Promise<Array<docker.VolumeItem>>
 
 export function ListFileExclusions(arg1:string):Promise<Array<security.FileSecurityExclusion>>;
 
+export function ListFileSecurityHistory(arg1:string):Promise<Array<security.FileSecurityHistoryItem>>;
+
 export function ListFileSecuritySignatures(arg1:string):Promise<Array<security.FileSecuritySignature>>;
 
 export function ListFileSnapshots(arg1:string):Promise<Array<security.FileSecuritySnapshot>>;
@@ -403,6 +411,8 @@ export function ListPHPIniBackups(arg1:string,arg2:string,arg3:string):Promise<A
 export function ListPHPPools(arg1:string,arg2:string):Promise<Array<php.FpmPoolConfig>>;
 
 export function ListPackageHistory(arg1:string):Promise<Array<packages.PackageTaskHistoryItem>>;
+
+export function ListQuarantinedFiles(arg1:string):Promise<Array<security.FileSecurityQuarantineItem>>;
 
 export function ListSSLCertificates(arg1:string):Promise<Array<db.SSLCertificateRecord>>;
 
@@ -464,6 +474,8 @@ export function ProvisioningPlan(arg1:string,arg2:models.Blueprint):Promise<mode
 
 export function ProvisioningSaveBlueprint(arg1:string,arg2:string,arg3:models.Blueprint):Promise<db.ServerBlueprintRecord>;
 
+export function QuarantineSecurityFile(arg1:string,arg2:string,arg3:string):Promise<security.FileSecurityQuarantineItem>;
+
 export function QuarantineSiteFile(arg1:string,arg2:string):Promise<db.TaskRecord>;
 
 export function ReadDockerComposeFile(arg1:string,arg2:string):Promise<string>;
@@ -493,6 +505,8 @@ export function RestoreBackup(arg1:backup.RestoreBackupRequest):Promise<db.TaskR
 export function RestoreDatabase(arg1:database.RestoreDatabaseRequest):Promise<db.TaskRecord>;
 
 export function RestorePHPIniBackup(arg1:string,arg2:string,arg3:string,arg4:string):Promise<void>;
+
+export function RestoreQuarantinedFile(arg1:string):Promise<void>;
 
 export function RollbackSiteConfigFile(arg1:string):Promise<void>;
 

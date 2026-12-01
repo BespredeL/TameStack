@@ -5,7 +5,9 @@ import {
   Search,
   Shield,
   AlertTriangle,
+  Check,
   CheckCircle2,
+  Copy,
   Trash2,
   Eye,
   FileCode,
@@ -16,6 +18,10 @@ import {
   GitCompare,
   Loader2,
   Sliders,
+  Archive,
+  History,
+  Download,
+  FolderMinus,
 } from 'lucide-react';
 import {
   ScanSecurityFiles,
@@ -31,8 +37,16 @@ import {
   SaveFileSecuritySignature,
   DeleteFileSecuritySignature,
   ToggleFileSecuritySignature,
+  QuarantineSecurityFile,
+  ListQuarantinedFiles,
+  RestoreQuarantinedFile,
+  DeleteQuarantinedFile,
+  ListFileSecurityHistory,
+  DeleteFileSecurityHistory,
+  CancelSecurityScan,
   ListSites,
 } from '../../../wailsjs/go/main/App';
+import { EventsOn } from '../../../wailsjs/runtime/runtime';
 import { security, db } from '../../../wailsjs/go/models';
 import { useTranslation } from '../../i18n/LanguageContext';
 import { useAlert } from '../../context/AlertContext';
@@ -41,6 +55,8 @@ import { FileViewerModal } from './FileViewerModal';
 import { ExclusionsModal } from './ExclusionsModal';
 import { SnapshotsModal } from './SnapshotsModal';
 import { SignaturesModal } from './SignaturesModal';
+import { QuarantineModal } from './QuarantineModal';
+import { ScanHistoryModal } from './ScanHistoryModal';
 import { ScanResultsTable } from './ScanResultsTable';
 import { Button, Input, Select } from '../ui';
 
@@ -122,12 +138,14 @@ export const FileSecurityScanner: React.FC<FileSecurityScannerProps> = ({ server
   const [timeRange, setTimeRange] = useState<'1h' | '6h' | '24h' | '3d' | '7d' | '30d' | 'all'>('24h');
   const [fileTypes, setFileTypes] = useState<'scripts' | 'configs' | 'all'>('scripts');
   const [detectMalware, setDetectMalware] = useState(true);
+  const [maxResults, setMaxResults] = useState<number>(0);
 
   // Available sites on server for quick directory pick
   const [serverSites, setServerSites] = useState<db.SiteRecord[]>([]);
 
   // Scan state
   const [isScanning, setIsScanning] = useState(false);
+  const [scanProgress, setScanProgress] = useState<{ phase: string; scanned: number; total: number; threats_found: number } | null>(null);
   const [scanResult, setScanResult] = useState<security.ScanFilesResult | null>(null);
   const [scanError, setScanError] = useState<string | null>(null);
 
@@ -154,11 +172,23 @@ export const FileSecurityScanner: React.FC<FileSecurityScannerProps> = ({ server
   const [snapshotName, setSnapshotName] = useState('');
   const [diffResult, setDiffResult] = useState<security.SnapshotDiffResult | null>(null);
   const [isComparing, setIsComparing] = useState(false);
+  const [diffFilter, setDiffFilter] = useState<'all' | 'added' | 'modified' | 'threats'>('all');
+  const [diffSearch, setDiffSearch] = useState('');
 
   // Heuristic Signatures Modal
   const [isSignaturesOpen, setIsSignaturesOpen] = useState(false);
   const [signatures, setSignatures] = useState<security.FileSecuritySignature[]>([]);
   const [isLoadingSignatures, setIsLoadingSignatures] = useState(false);
+
+  // Quarantine Modal
+  const [isQuarantineOpen, setIsQuarantineOpen] = useState(false);
+  const [quarantineItems, setQuarantineItems] = useState<security.FileSecurityQuarantineItem[]>([]);
+  const [isLoadingQuarantine, setIsLoadingQuarantine] = useState(false);
+
+  // Scan History Modal
+  const [isHistoryOpen, setIsHistoryOpen] = useState(false);
+  const [historyItems, setHistoryItems] = useState<security.FileSecurityHistoryItem[]>([]);
+  const [isLoadingHistory, setIsLoadingHistory] = useState(false);
 
   // Status Notification Toast
   const [statusToast, setStatusToast] = useState<{ type: 'success' | 'error' | 'info'; message: string } | null>(null);
@@ -180,8 +210,33 @@ export const FileSecurityScanner: React.FC<FileSecurityScannerProps> = ({ server
       loadExclusions();
       loadSnapshots();
       loadSignatures();
+      loadQuarantine();
     }
   }, [serverId]);
+
+  const loadQuarantine = async () => {
+    setIsLoadingQuarantine(true);
+    try {
+      const res = await ListQuarantinedFiles(serverId);
+      setQuarantineItems(res || []);
+    } catch (err: unknown) {
+      console.error('Failed to load quarantine', err);
+    } finally {
+      setIsLoadingQuarantine(false);
+    }
+  };
+
+  const loadHistory = async () => {
+    setIsLoadingHistory(true);
+    try {
+      const res = await ListFileSecurityHistory(serverId);
+      setHistoryItems(res || []);
+    } catch (err: unknown) {
+      console.error('Failed to load history', err);
+    } finally {
+      setIsLoadingHistory(false);
+    }
+  };
 
   const loadSignatures = async () => {
     setIsLoadingSignatures(true);
@@ -228,9 +283,17 @@ export const FileSecurityScanner: React.FC<FileSecurityScannerProps> = ({ server
     }
   };
 
+  useEffect(() => {
+    const off = EventsOn('security:scan:progress', (p: any) => {
+      if (p) setScanProgress(p);
+    });
+    return () => { off(); };
+  }, []);
+
   const handleScan = async () => {
     if (!serverId) return;
     setIsScanning(true);
+    setScanProgress({ phase: 'discovering', scanned: 0, total: 0, threats_found: 0 });
     setScanError(null);
     setScanResult(null);
     setDiffResult(null);
@@ -242,7 +305,7 @@ export const FileSecurityScanner: React.FC<FileSecurityScannerProps> = ({ server
         time_range: timeRange,
         file_types: fileTypes,
         detect_malware: detectMalware,
-        max_results: 500,
+        max_results: maxResults,
       });
       const res = await ScanSecurityFiles(req);
       setScanResult(res);
@@ -250,6 +313,7 @@ export const FileSecurityScanner: React.FC<FileSecurityScannerProps> = ({ server
       setScanError(getErrorMessage(err));
     } finally {
       setIsScanning(false);
+      setScanProgress(null);
     }
   };
 
@@ -446,6 +510,148 @@ export const FileSecurityScanner: React.FC<FileSecurityScannerProps> = ({ server
     setTimeout(() => setCopiedPath(null), 2000);
   };
 
+  const removePathFromResults = (filePath: string) => {
+    if (scanResult) {
+      setScanResult(new security.ScanFilesResult({
+        ...scanResult,
+        files: (scanResult.files || []).filter((f) => f.path !== filePath),
+        scanned_count: Math.max(0, (scanResult.scanned_count || 1) - 1),
+      }));
+    }
+    if (diffResult) {
+      setDiffResult(new security.SnapshotDiffResult({
+        ...diffResult,
+        added_files: (diffResult.added_files || []).filter((f) => f.path !== filePath),
+        modified_files: (diffResult.modified_files || []).filter((f) => f.path !== filePath),
+      }));
+    }
+    if (viewingFile && viewingFile.path === filePath) {
+      setViewingFile(null);
+    }
+  };
+
+  const handleQuarantineFile = async (file: security.ScannedFile) => {
+    try {
+      await QuarantineSecurityFile(serverId, file.path, (file.reasons || []).join('; '));
+      removePathFromResults(file.path);
+      await loadQuarantine();
+      showToast('success', t('fileScanner.quarantinedToast'));
+    } catch (err: unknown) {
+      showToast('error', t('fileScanner.quarantineError', { error: getErrorMessage(err) }));
+    }
+  };
+
+  const handleRestoreQuarantine = async (item: security.FileSecurityQuarantineItem) => {
+    if (!(await confirm(t('fileScanner.restoreQuarantineConfirm', { path: item.original_path }), { confirmLabel: t('fileScanner.restoreFromQuarantineBtn') }))) {
+      return;
+    }
+    try {
+      await RestoreQuarantinedFile(item.id);
+      await loadQuarantine();
+      showToast('success', t('fileScanner.restoredFromQuarantineToast'));
+    } catch (err: unknown) {
+      showToast('error', t('fileScanner.quarantineError', { error: getErrorMessage(err) }));
+    }
+  };
+
+  const handleDeleteQuarantine = async (item: security.FileSecurityQuarantineItem) => {
+    if (!(await confirm(t('fileScanner.deleteQuarantineConfirm', { path: item.original_path }), { danger: true, confirmLabel: t('common.delete') }))) {
+      return;
+    }
+    try {
+      await DeleteQuarantinedFile(item.id);
+      await loadQuarantine();
+      showToast('success', t('fileScanner.deletedFromQuarantineToast'));
+    } catch (err: unknown) {
+      showToast('error', t('fileScanner.quarantineError', { error: getErrorMessage(err) }));
+    }
+  };
+
+  const handleDeleteHistory = async (id: string) => {
+    try {
+      await DeleteFileSecurityHistory(id);
+      await loadHistory();
+    } catch (err: unknown) {
+      showToast('error', getErrorMessage(err));
+    }
+  };
+
+  const handleBulkExclusion = async (paths: string[]) => {
+    for (const p of paths) {
+      await AddFileExclusion(serverId, p, t('fileScanner.addExclusionReasonDefault'));
+    }
+    await loadExclusions();
+    if (scanResult) {
+      const pathSet = new Set(paths);
+      setScanResult(new security.ScanFilesResult({
+        ...scanResult,
+        files: (scanResult.files || []).map((f) => (pathSet.has(f.path) ? { ...f, is_excluded: true } : f)),
+      }));
+    }
+    showToast('success', t('fileScanner.exclusionAddedToast'));
+  };
+
+  const handleBulkQuarantine = async (files: security.ScannedFile[]) => {
+    for (const f of files) {
+      await QuarantineSecurityFile(serverId, f.path, (f.reasons || []).join('; '));
+      removePathFromResults(f.path);
+    }
+    await loadQuarantine();
+    showToast('success', t('fileScanner.quarantinedToast'));
+  };
+
+  const handleBulkDelete = async (paths: string[]) => {
+    if (!(await confirm(t('fileScanner.deleteConfirm', { path: `${paths.length} files` }), { danger: true, confirmLabel: t('common.delete') }))) {
+      return;
+    }
+    for (const p of paths) {
+      await DeleteSecurityFile(serverId, p);
+      removePathFromResults(p);
+    }
+  };
+
+  const handleExcludeParentDir = async (filePath: string) => {
+    const idx = filePath.lastIndexOf('/');
+    const dirPattern = idx > 0 ? filePath.slice(0, idx) + '/*' : filePath;
+    await handleAddQuickExclusion(dirPattern);
+  };
+
+  const downloadBlob = (filename: string, content: string, mime: string) => {
+    const blob = new Blob([content], { type: mime });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = filename;
+    a.click();
+    URL.revokeObjectURL(url);
+  };
+
+  const handleExportScanReport = () => {
+    if (!scanResult) return;
+    downloadBlob(`tamestack-scan-${Date.now()}.json`, JSON.stringify(scanResult, null, 2), 'application/json');
+  };
+
+  const handleExportDiffReport = () => {
+    if (!diffResult) return;
+    downloadBlob(`tamestack-snapshot-diff-${Date.now()}.json`, JSON.stringify(diffResult, null, 2), 'application/json');
+  };
+
+  const handleUpdateBaselineFromDiff = async () => {
+    if (!diffResult) return;
+    setIsCreatingSnapshot(true);
+    showToast('info', t('fileScanner.snapshotIndexingToast', { path: diffResult.base_path }));
+    try {
+      const created = await CreateFileSnapshot(serverId, '', diffResult.snapshot_name || '', diffResult.base_path);
+      await loadSnapshots();
+      setDiffResult(null);
+      showToast('success', t('fileScanner.snapshotCreatedToast', { name: created.name, count: created.files_count }));
+    } catch (err: unknown) {
+      showToast('error', t('fileScanner.snapshotCreateError', { error: getErrorMessage(err) }));
+    } finally {
+      setIsCreatingSnapshot(false);
+    }
+  };
+
   // Filtered files for display
   const displayedFiles = (scanResult?.files || []).map((f) => {
     const excluded = isFileExcluded(f.path, f.is_excluded);
@@ -535,7 +741,7 @@ export const FileSecurityScanner: React.FC<FileSecurityScannerProps> = ({ server
             </p>
           </div>
 
-          <div className="flex items-center gap-2 shrink-0">
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
             <Button
               variant="secondary"
               size="sm"
@@ -567,6 +773,32 @@ export const FileSecurityScanner: React.FC<FileSecurityScannerProps> = ({ server
               title={t('fileScanner.signaturesBtn')}
             >
               {t('fileScanner.signaturesBtn')} ({signatures.length})
+            </Button>
+
+            <Button
+              variant="secondary"
+              size="sm"
+              onClick={() => {
+                setIsQuarantineOpen(true);
+                loadQuarantine();
+              }}
+              icon={<Archive className="w-3.5 h-3.5 text-amber-400" />}
+              title={t('fileScanner.quarantineBtn')}
+            >
+              {t('fileScanner.quarantineBtn')} ({quarantineItems.length})
+            </Button>
+
+            <Button
+              variant="secondary"
+              size="sm"
+              onClick={() => {
+                setIsHistoryOpen(true);
+                loadHistory();
+              }}
+              icon={<History className="w-3.5 h-3.5 text-slate-400" />}
+              title={t('fileScanner.historyBtn')}
+            >
+              {t('fileScanner.historyBtn')}
             </Button>
           </div>
         </div>
@@ -664,24 +896,73 @@ export const FileSecurityScanner: React.FC<FileSecurityScannerProps> = ({ server
 
         {/* Options Row */}
         <div className="flex flex-wrap items-center justify-between gap-3 pt-2 text-xs text-slate-400 border-t border-slate-800/60">
-          <label className="flex items-center gap-2 cursor-pointer select-none">
-            <input
-              type="checkbox"
-              checked={detectMalware}
-              onChange={(e) => setDetectMalware(e.target.checked)}
-              className="rounded border-slate-700 bg-slate-900 text-indigo-600 focus:ring-0 focus:ring-offset-0 cursor-pointer"
-            />
-            <span className="text-slate-300 font-medium flex items-center gap-1">
-              <Sparkles className="w-3.5 h-3.5 text-indigo-400" />
-              {t('fileScanner.detectMalware')}
-            </span>
-          </label>
+          <div className="flex flex-wrap items-center gap-4">
+            <label className="flex items-center gap-2 cursor-pointer select-none">
+              <input
+                type="checkbox"
+                checked={detectMalware}
+                onChange={(e) => setDetectMalware(e.target.checked)}
+                className="rounded border-slate-700 bg-slate-900 text-indigo-600 focus:ring-0 focus:ring-offset-0 cursor-pointer"
+              />
+              <span className="text-slate-300 font-medium flex items-center gap-1">
+                <Sparkles className="w-3.5 h-3.5 text-indigo-400" />
+                {t('fileScanner.detectMalware')}
+              </span>
+            </label>
+
+            <div className="flex items-center gap-1.5">
+              <span>{t('fileScanner.maxResultsLabel')}</span>
+              <select
+                value={maxResults}
+                onChange={(e) => setMaxResults(Number(e.target.value))}
+                className="bg-slate-900 border border-slate-800 rounded text-xs text-slate-300 px-1.5 py-0.5 focus:outline-none focus:border-indigo-500 cursor-pointer"
+              >
+                <option value={0}>{t('fileScanner.maxResultsAll')}</option>
+                <option value={500}>500</option>
+                <option value={1000}>1000</option>
+                <option value={2000}>2000</option>
+              </select>
+            </div>
+          </div>
 
           <span className="text-[11px] text-slate-500">
             {t('fileScanner.pruneHint')}
           </span>
         </div>
       </div>
+
+      {isScanning && scanProgress && (
+        <div className="p-4 rounded-xl bg-indigo-500/10 border border-indigo-500/30 text-xs flex flex-col gap-2">
+          <div className="flex items-center justify-between gap-3">
+            <div className="flex items-center gap-2 text-indigo-200 font-medium">
+              <Loader2 className="w-4 h-4 text-indigo-400 animate-spin shrink-0" />
+              <span>
+                {scanProgress.phase === 'discovering' || scanProgress.total === 0
+                  ? t('fileScanner.scanDiscovering')
+                  : t('fileScanner.scanProgress', {
+                      scanned: scanProgress.scanned,
+                      total: scanProgress.total,
+                      threats: scanProgress.threats_found,
+                    })}
+              </span>
+            </div>
+            <button
+              onClick={() => CancelSecurityScan()}
+              className="px-2.5 py-1 rounded bg-rose-500/15 hover:bg-rose-500/25 text-rose-300 border border-rose-500/30 text-[11px] font-semibold transition cursor-pointer"
+            >
+              {t('fileScanner.cancelScanBtn')}
+            </button>
+          </div>
+          {scanProgress.total > 0 && (
+            <div className="w-full h-1.5 bg-slate-900 rounded-full overflow-hidden">
+              <div
+                className="h-full bg-indigo-500 transition-all duration-200"
+                style={{ width: `${Math.min(100, Math.round((scanProgress.scanned / scanProgress.total) * 100))}%` }}
+              />
+            </div>
+          )}
+        </div>
+      )}
 
       {scanError && (
         <div className="p-4 rounded-xl bg-rose-500/10 border border-rose-500/25 text-rose-300 text-xs flex items-center justify-between">
@@ -697,11 +978,20 @@ export const FileSecurityScanner: React.FC<FileSecurityScannerProps> = ({ server
 
       {/* Snapshot Diff Results (if comparing) */}
       {diffResult && (() => {
-        const diffAdded = diffResult.added_files || [];
-        const diffModified = diffResult.modified_files || [];
+        const diffAdded = (diffResult.added_files || []).map((f) => ({ file: f, kind: 'added' as const }));
+        const diffModified = (diffResult.modified_files || []).map((f) => ({ file: f, kind: 'modified' as const }));
         const diffDeleted = diffResult.deleted_files || [];
-        const changedList = [...diffAdded, ...diffModified];
-        const hasNoChanges = changedList.length === 0 && diffDeleted.length === 0;
+        const allChanged = [...diffAdded, ...diffModified];
+        const threatChangedCount = allChanged.filter(({ file }) => file.threat_level !== 'clean').length;
+        const hasNoChanges = allChanged.length === 0 && diffDeleted.length === 0;
+
+        const filteredChanged = allChanged.filter(({ file, kind }) => {
+          if (diffFilter === 'added' && kind !== 'added') return false;
+          if (diffFilter === 'modified' && kind !== 'modified') return false;
+          if (diffFilter === 'threats' && file.threat_level === 'clean') return false;
+          if (diffSearch.trim() && !file.path.toLowerCase().includes(diffSearch.trim().toLowerCase())) return false;
+          return true;
+        });
 
         return (
           <div className="bg-surface-850 border border-indigo-500/40 rounded-2xl p-5 shadow-lg space-y-4 animate-fade-in">
@@ -720,12 +1010,31 @@ export const FileSecurityScanner: React.FC<FileSecurityScannerProps> = ({ server
                 </div>
               </div>
 
-              <button
-                onClick={() => setDiffResult(null)}
-                className="text-xs text-slate-400 hover:text-white px-2 py-1 rounded bg-slate-800 hover:bg-slate-700 transition"
-              >
-                {t('fileScanner.closeReport')}
-              </button>
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  onClick={handleUpdateBaselineFromDiff}
+                  disabled={isCreatingSnapshot}
+                  className="text-xs text-indigo-300 hover:text-white px-2.5 py-1 rounded bg-indigo-600/20 hover:bg-indigo-600/35 border border-indigo-500/30 flex items-center gap-1.5 transition cursor-pointer disabled:opacity-50"
+                  title={t('fileScanner.updateBaselineTooltip')}
+                >
+                  <Camera className="w-3.5 h-3.5" />
+                  <span>{t('fileScanner.updateBaselineBtn')}</span>
+                </button>
+                <button
+                  onClick={handleExportDiffReport}
+                  className="text-xs text-slate-300 hover:text-white px-2.5 py-1 rounded bg-slate-800 hover:bg-slate-700 flex items-center gap-1.5 transition cursor-pointer"
+                  title={t('fileScanner.exportReportBtn')}
+                >
+                  <Download className="w-3.5 h-3.5 text-indigo-400" />
+                  <span>{t('fileScanner.exportReportBtn')}</span>
+                </button>
+                <button
+                  onClick={() => setDiffResult(null)}
+                  className="text-xs text-slate-400 hover:text-white px-2 py-1 rounded bg-slate-800 hover:bg-slate-700 transition cursor-pointer"
+                >
+                  {t('fileScanner.closeReport')}
+                </button>
+              </div>
             </div>
 
             <div className="grid grid-cols-3 gap-3">
@@ -757,34 +1066,100 @@ export const FileSecurityScanner: React.FC<FileSecurityScannerProps> = ({ server
             )}
 
             {/* Added & Modified Files Table */}
-            {changedList.length > 0 && (
+            {allChanged.length > 0 && (
               <div className="space-y-3 pt-2">
-                <h5 className="text-xs font-bold text-slate-200 uppercase tracking-wider">
-                  {t('fileScanner.detectedChanges', { count: changedList.length })}
-                </h5>
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <h5 className="text-xs font-bold text-slate-200 uppercase tracking-wider">
+                    {t('fileScanner.detectedChanges', { count: filteredChanged.length })}
+                  </h5>
+
+                  <div className="flex flex-wrap items-center gap-2">
+                    <div className="flex items-center gap-1 bg-slate-950 p-0.5 rounded-lg border border-slate-800 text-[11px]">
+                      <button
+                        onClick={() => setDiffFilter('all')}
+                        className={`px-2 py-0.5 rounded font-semibold transition cursor-pointer ${
+                          diffFilter === 'all' ? 'bg-slate-800 text-white' : 'text-slate-400 hover:text-white'
+                        }`}
+                      >
+                        {t('fileScanner.diffFilterAll', { count: allChanged.length })}
+                      </button>
+                      <button
+                        onClick={() => setDiffFilter('added')}
+                        className={`px-2 py-0.5 rounded font-semibold transition cursor-pointer ${
+                          diffFilter === 'added' ? 'bg-emerald-600 text-white' : 'text-emerald-400 hover:text-emerald-300'
+                        }`}
+                      >
+                        {t('fileScanner.diffFilterAdded', { count: diffAdded.length })}
+                      </button>
+                      <button
+                        onClick={() => setDiffFilter('modified')}
+                        className={`px-2 py-0.5 rounded font-semibold transition cursor-pointer ${
+                          diffFilter === 'modified' ? 'bg-amber-600 text-white' : 'text-amber-400 hover:text-amber-300'
+                        }`}
+                      >
+                        {t('fileScanner.diffFilterModified', { count: diffModified.length })}
+                      </button>
+                      <button
+                        onClick={() => setDiffFilter('threats')}
+                        className={`px-2 py-0.5 rounded font-semibold transition cursor-pointer ${
+                          diffFilter === 'threats' ? 'bg-rose-600 text-white' : 'text-rose-400 hover:text-rose-300'
+                        }`}
+                      >
+                        {t('fileScanner.diffFilterThreats', { count: threatChangedCount })}
+                      </button>
+                    </div>
+
+                    <input
+                      type="text"
+                      placeholder={t('fileScanner.diffSearchPlaceholder')}
+                      value={diffSearch}
+                      onChange={(e) => setDiffSearch(e.target.value)}
+                      className="px-2.5 py-1 bg-slate-900 border border-slate-800 rounded-lg text-xs text-white font-mono focus:outline-none focus:border-indigo-500 w-40 sm:w-52"
+                    />
+                  </div>
+                </div>
+
                 <div className="divide-y divide-slate-800/80 rounded-xl border border-slate-800 bg-slate-950 overflow-hidden">
-                  {changedList.map((f) => (
+                  {filteredChanged.map(({ file: f, kind }) => (
                     <div key={f.path} className="p-3 flex items-center justify-between gap-4 hover:bg-slate-900/60 transition">
                       <div className="min-w-0 flex-1">
                         <div className="flex items-center gap-2">
                           <span
-                            className={`px-2 py-0.5 rounded text-[10px] font-bold uppercase tracking-wider ${
-                              f.threat_level === 'malicious'
-                                ? 'bg-rose-500/20 text-rose-300 border border-rose-500/30'
-                                : f.threat_level === 'suspicious'
-                                ? 'bg-amber-500/20 text-amber-300 border border-amber-500/30'
-                                : 'bg-indigo-500/15 text-indigo-300 border border-indigo-500/25'
+                            className={`px-2 py-0.5 rounded text-[10px] font-bold uppercase tracking-wider shrink-0 ${
+                              kind === 'added'
+                                ? 'bg-emerald-500/15 text-emerald-300 border border-emerald-500/25'
+                                : 'bg-amber-500/15 text-amber-300 border border-amber-500/25'
                             }`}
                           >
-                            {f.threat_level === 'malicious'
-                              ? t('fileScanner.threatMalicious')
-                              : f.threat_level === 'suspicious'
-                              ? t('fileScanner.threatSuspicious')
-                              : t('fileScanner.modifiedFiles')}
+                            {kind === 'added' ? t('fileScanner.addedStatus') : t('fileScanner.modifiedStatus')}
                           </span>
+                          {f.threat_level !== 'clean' && (
+                            <span
+                              className={`px-2 py-0.5 rounded text-[10px] font-bold uppercase tracking-wider shrink-0 ${
+                                f.threat_level === 'malicious'
+                                  ? 'bg-rose-500/20 text-rose-300 border border-rose-500/30'
+                                  : 'bg-amber-500/20 text-amber-300 border border-amber-500/30'
+                              }`}
+                            >
+                              {f.threat_level === 'malicious'
+                                ? t('fileScanner.threatMalicious')
+                                : t('fileScanner.threatSuspicious')}
+                            </span>
+                          )}
                           <span className="font-mono text-xs text-white truncate" title={f.path}>
                             {f.path}
                           </span>
+                          <button
+                            onClick={() => copyToClipboard(f.path)}
+                            className="text-slate-500 hover:text-slate-300 transition shrink-0"
+                            title={t('common.copy')}
+                          >
+                            {copiedPath === f.path ? (
+                              <Check className="w-3 h-3 text-emerald-400" />
+                            ) : (
+                              <Copy className="w-3 h-3" />
+                            )}
+                          </button>
                         </div>
                         {f.reasons && f.reasons.length > 0 && (
                           <div className="text-[11px] text-amber-300/90 mt-1 flex items-center gap-1.5">
@@ -794,18 +1169,39 @@ export const FileSecurityScanner: React.FC<FileSecurityScannerProps> = ({ server
                         )}
                       </div>
 
-                      <div className="flex items-center gap-2 shrink-0">
+                      <div className="flex items-center gap-1.5 shrink-0">
                         <button
                           onClick={() => setViewingFile(f)}
-                          className="px-2.5 py-1 rounded bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-medium flex items-center gap-1 transition"
+                          className="px-2.5 py-1 rounded bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-medium flex items-center gap-1 transition cursor-pointer"
                           title={t('fileScanner.viewFileTooltip')}
                         >
                           <Eye className="w-3.5 h-3.5 text-indigo-400" />
                           <span>{t('fileScanner.viewBtn')}</span>
                         </button>
                         <button
+                          onClick={() => handleAddQuickExclusion(f.path)}
+                          className="p-1.5 rounded bg-slate-800 hover:bg-slate-700 text-emerald-400 transition cursor-pointer"
+                          title={t('fileScanner.whiteListAdd')}
+                        >
+                          <Shield className="w-3.5 h-3.5" />
+                        </button>
+                        <button
+                          onClick={() => handleExcludeParentDir(f.path)}
+                          className="p-1.5 rounded bg-slate-800 hover:bg-slate-700 text-slate-300 hover:text-white transition cursor-pointer"
+                          title={t('fileScanner.excludeDirTooltip')}
+                        >
+                          <FolderMinus className="w-3.5 h-3.5" />
+                        </button>
+                        <button
+                          onClick={() => handleQuarantineFile(f)}
+                          className="p-1.5 rounded bg-amber-500/10 hover:bg-amber-500/20 text-amber-400 border border-amber-500/30 transition cursor-pointer"
+                          title={t('fileScanner.quarantineFileTooltip')}
+                        >
+                          <Archive className="w-3.5 h-3.5" />
+                        </button>
+                        <button
                           onClick={() => handleDeleteFile(f.path)}
-                          className="p-1.5 rounded bg-rose-500/10 hover:bg-rose-500/20 text-rose-400 border border-rose-500/30 transition"
+                          className="p-1.5 rounded bg-rose-500/10 hover:bg-rose-500/20 text-rose-400 border border-rose-500/30 transition cursor-pointer"
                           title={t('fileScanner.deleteFileTooltip')}
                         >
                           <Trash2 className="w-3.5 h-3.5" />
@@ -829,7 +1225,18 @@ export const FileSecurityScanner: React.FC<FileSecurityScannerProps> = ({ server
                       <span className="px-1.5 py-0.5 rounded text-[10px] font-bold uppercase bg-slate-800 text-slate-400">
                         {t('fileScanner.deletedStatus')}
                       </span>
-                      <span className="truncate">{p}</span>
+                      <span className="truncate" title={p}>{p}</span>
+                      <button
+                        onClick={() => copyToClipboard(p)}
+                        className="text-slate-500 hover:text-slate-300 transition shrink-0"
+                        title={t('common.copy')}
+                      >
+                        {copiedPath === p ? (
+                          <Check className="w-3 h-3 text-emerald-400" />
+                        ) : (
+                          <Copy className="w-3 h-3" />
+                        )}
+                      </button>
                     </div>
                   ))}
                 </div>
@@ -854,7 +1261,12 @@ export const FileSecurityScanner: React.FC<FileSecurityScannerProps> = ({ server
           onCopy={copyToClipboard}
           onView={setViewingFile}
           onQuickExclusion={handleAddQuickExclusion}
+          onQuarantine={handleQuarantineFile}
           onDelete={handleDeleteFile}
+          onBulkExclusion={handleBulkExclusion}
+          onBulkQuarantine={handleBulkQuarantine}
+          onBulkDelete={handleBulkDelete}
+          onExportReport={handleExportScanReport}
         />
       )}
 
@@ -865,6 +1277,7 @@ export const FileSecurityScanner: React.FC<FileSecurityScannerProps> = ({ server
           serverId={serverId}
           onClose={() => setViewingFile(null)}
           onDelete={handleDeleteFile}
+          onQuarantine={handleQuarantineFile}
         />
       )}
 
@@ -880,6 +1293,16 @@ export const FileSecurityScanner: React.FC<FileSecurityScannerProps> = ({ server
           isAddingExclusion={isAddingExclusion}
           onAddCustom={handleAddCustomExclusion}
           onDeleteExclusion={handleDeleteExclusion}
+          onImportExclusions={async (items) => {
+            let count = 0;
+            for (const item of items) {
+              if (!item?.pattern) continue;
+              await AddFileExclusion(serverId, String(item.pattern).trim(), String(item.reason || '').trim());
+              count++;
+            }
+            await loadExclusions();
+            showToast('success', t('fileScanner.importSuccessToast', { count }));
+          }}
         />
       )}
 
@@ -910,6 +1333,27 @@ export const FileSecurityScanner: React.FC<FileSecurityScannerProps> = ({ server
           onSaveSignature={handleSaveSignature}
           onDeleteSignature={handleDeleteSignature}
           onToggleSignature={handleToggleSignature}
+        />
+      )}
+
+      {/* Quarantine Modal */}
+      {isQuarantineOpen && (
+        <QuarantineModal
+          onClose={() => setIsQuarantineOpen(false)}
+          items={quarantineItems}
+          isLoading={isLoadingQuarantine}
+          onRestore={handleRestoreQuarantine}
+          onDelete={handleDeleteQuarantine}
+        />
+      )}
+
+      {/* Scan History Modal */}
+      {isHistoryOpen && (
+        <ScanHistoryModal
+          onClose={() => setIsHistoryOpen(false)}
+          items={historyItems}
+          isLoading={isLoadingHistory}
+          onDelete={handleDeleteHistory}
         />
       )}
     </div>

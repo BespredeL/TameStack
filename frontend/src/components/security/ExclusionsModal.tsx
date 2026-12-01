@@ -1,5 +1,5 @@
-import React from 'react';
-import { Shield, Plus, Trash2 } from 'lucide-react';
+import React, { useState, useRef } from 'react';
+import { Shield, Plus, Trash2, Download, Upload } from 'lucide-react';
 import { ModalShell } from '../common/ModalShell';
 import { security } from '../../../wailsjs/go/models';
 import { useTranslation } from '../../i18n/LanguageContext';
@@ -15,6 +15,7 @@ interface ExclusionsModalProps {
   isAddingExclusion: boolean;
   onAddCustom: (e: React.FormEvent) => void;
   onDeleteExclusion: (id: string) => void;
+  onImportExclusions?: (items: Array<{ pattern: string; reason?: string }>) => Promise<void>;
 }
 
 export const ExclusionsModal: React.FC<ExclusionsModalProps> = ({
@@ -27,8 +28,44 @@ export const ExclusionsModal: React.FC<ExclusionsModalProps> = ({
   isAddingExclusion,
   onAddCustom,
   onDeleteExclusion,
+  onImportExclusions,
 }) => {
   const { t } = useTranslation();
+  const [search, setSearch] = useState('');
+  const [importError, setImportError] = useState<string | null>(null);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+
+  const filtered = exclusions.filter((e) => {
+    if (!search.trim()) return true;
+    const q = search.trim().toLowerCase();
+    return e.pattern.toLowerCase().includes(q) || (e.reason || '').toLowerCase().includes(q);
+  });
+
+  const handleExport = () => {
+    const payload = exclusions.map(({ pattern, reason }) => ({ pattern, reason }));
+    const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `tamestack-exclusions-${Date.now()}.json`;
+    a.click();
+    URL.revokeObjectURL(url);
+  };
+
+  const handleImport = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file || !onImportExclusions) return;
+    setImportError(null);
+    try {
+      const parsed = JSON.parse(await file.text());
+      if (!Array.isArray(parsed)) throw new Error('Expected JSON array');
+      await onImportExclusions(parsed);
+    } catch (err: any) {
+      setImportError(t('fileScanner.importErrorToast', { error: err?.message || 'Invalid JSON' }));
+    } finally {
+      if (fileInputRef.current) fileInputRef.current.value = '';
+    }
+  };
 
   return (
     <ModalShell
@@ -82,16 +119,62 @@ export const ExclusionsModal: React.FC<ExclusionsModalProps> = ({
 
         {/* Exclusions List */}
         <div className="space-y-2">
-          <h4 className="text-xs font-bold text-slate-300 uppercase tracking-wider">
-            {t('fileScanner.activeExclusionsHeader', { count: exclusions.length })}
-          </h4>
-          {exclusions.length === 0 ? (
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h4 className="text-xs font-bold text-slate-300 uppercase tracking-wider">
+              {t('fileScanner.activeExclusionsHeader', { count: filtered.length })}
+            </h4>
+            <div className="flex items-center gap-2">
+              <input
+                type="text"
+                placeholder={t('fileScanner.diffSearchPlaceholder')}
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+                className="px-2.5 py-1 bg-slate-900 border border-slate-800 rounded-lg text-xs text-white font-mono focus:outline-none focus:border-indigo-500 w-36 sm:w-44"
+              />
+              {onImportExclusions && (
+                <>
+                  <input
+                    ref={fileInputRef}
+                    type="file"
+                    accept="application/json,.json"
+                    onChange={handleImport}
+                    className="hidden"
+                  />
+                  <Button
+                    type="button"
+                    variant="secondary"
+                    size="xs"
+                    onClick={() => fileInputRef.current?.click()}
+                    icon={<Upload className="w-3 h-3" />}
+                  >
+                    {t('fileScanner.importJsonBtn')}
+                  </Button>
+                </>
+              )}
+              <Button
+                type="button"
+                variant="secondary"
+                size="xs"
+                disabled={exclusions.length === 0}
+                onClick={handleExport}
+                icon={<Download className="w-3 h-3" />}
+              >
+                {t('fileScanner.exportJsonBtn')}
+              </Button>
+            </div>
+          </div>
+          {importError && (
+            <div className="text-xs text-rose-400 bg-rose-500/10 border border-rose-500/25 rounded-lg px-3 py-2">
+              {importError}
+            </div>
+          )}
+          {filtered.length === 0 ? (
             <div className="p-8 text-center border border-dashed border-slate-800 rounded-xl text-slate-500 text-xs">
               {t('fileScanner.emptyExclusionsText')}
             </div>
           ) : (
             <div className="divide-y divide-slate-800 border border-slate-800 rounded-xl bg-slate-950 overflow-hidden">
-              {exclusions.map((exc) => (
+              {filtered.map((exc) => (
                 <div key={exc.id} className="p-3 flex items-center justify-between gap-4">
                   <div className="min-w-0">
                     <span className="font-mono text-xs font-semibold text-white block truncate">

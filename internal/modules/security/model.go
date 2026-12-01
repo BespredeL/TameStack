@@ -212,11 +212,21 @@ type ScanFilesRequest struct {
 	MaxResults    int    `json:"max_results"`
 }
 
+// ScanProgress reports live progress of a batched file security scan.
+type ScanProgress struct {
+	Phase        string `json:"phase"` // "discovering" | "scanning"
+	Scanned      int    `json:"scanned"`
+	Total        int    `json:"total"`
+	ThreatsFound int    `json:"threats_found"`
+}
+
 // ScanFilesResult represents summary and detected files.
 type ScanFilesResult struct {
 	Files        []ScannedFile `json:"files"`
 	ScannedCount int           `json:"scanned_count"`
 	ThreatCount  int           `json:"threat_count"`
+	Truncated    bool          `json:"truncated"`
+	CleanOmitted int           `json:"clean_omitted"`
 	DurationMs   int64         `json:"duration_ms"`
 }
 
@@ -266,4 +276,31 @@ type SnapshotDiffResult struct {
 	TotalModified int           `json:"total_modified"`
 	TotalDeleted  int           `json:"total_deleted"`
 	DurationMs    int64         `json:"duration_ms"`
+}
+
+// FileSecurityQuarantineItem represents a quarantined file on a server.
+type FileSecurityQuarantineItem struct {
+	ID             string `json:"id"`
+	ServerID       string `json:"server_id"`
+	OriginalPath   string `json:"original_path"`
+	QuarantinePath string `json:"quarantine_path"`
+	Permissions    string `json:"permissions"`
+	Owner          string `json:"owner"`
+	SizeBytes      int64  `json:"size_bytes"`
+	FormattedSize  string `json:"formatted_size"`
+	Reasons        string `json:"reasons"`
+	CreatedAt      string `json:"created_at"`
+}
+
+// FileSecurityHistoryItem represents a saved scan or snapshot comparison summary.
+type FileSecurityHistoryItem struct {
+	ID          string `json:"id"`
+	ServerID    string `json:"server_id"`
+	ScanType    string `json:"scan_type"`
+	BasePath    string `json:"base_path"`
+	Summary     string `json:"summary"`
+	ThreatCount int    `json:"threat_count"`
+	FilesCount  int    `json:"files_count"`
+	DurationMs  int64  `json:"duration_ms"`
+	CreatedAt   string `json:"created_at"`
 }

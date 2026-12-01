@@ -4172,6 +4172,64 @@ export namespace security {
 	        this.created_at = source["created_at"];
 	    }
 	}
+	export class FileSecurityHistoryItem {
+	    id: string;
+	    server_id: string;
+	    scan_type: string;
+	    base_path: string;
+	    summary: string;
+	    threat_count: number;
+	    files_count: number;
+	    duration_ms: number;
+	    created_at: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new FileSecurityHistoryItem(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.id = source["id"];
+	        this.server_id = source["server_id"];
+	        this.scan_type = source["scan_type"];
+	        this.base_path = source["base_path"];
+	        this.summary = source["summary"];
+	        this.threat_count = source["threat_count"];
+	        this.files_count = source["files_count"];
+	        this.duration_ms = source["duration_ms"];
+	        this.created_at = source["created_at"];
+	    }
+	}
+	export class FileSecurityQuarantineItem {
+	    id: string;
+	    server_id: string;
+	    original_path: string;
+	    quarantine_path: string;
+	    permissions: string;
+	    owner: string;
+	    size_bytes: number;
+	    formatted_size: string;
+	    reasons: string;
+	    created_at: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new FileSecurityQuarantineItem(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.id = source["id"];
+	        this.server_id = source["server_id"];
+	        this.original_path = source["original_path"];
+	        this.quarantine_path = source["quarantine_path"];
+	        this.permissions = source["permissions"];
+	        this.owner = source["owner"];
+	        this.size_bytes = source["size_bytes"];
+	        this.formatted_size = source["formatted_size"];
+	        this.reasons = source["reasons"];
+	        this.created_at = source["created_at"];
+	    }
+	}
 	export class FileSecuritySignature {
 	    id: string;
 	    server_id: string;
@@ -4468,6 +4526,8 @@ export namespace security {
 	    files: ScannedFile[];
 	    scanned_count: number;
 	    threat_count: number;
+	    truncated: boolean;
+	    clean_omitted: number;
 	    duration_ms: number;
 	
 	    static createFrom(source: any = {}) {
@@ -4479,6 +4539,8 @@ export namespace security {
 	        this.files = this.convertValues(source["files"], ScannedFile);
 	        this.scanned_count = source["scanned_count"];
 	        this.threat_count = source["threat_count"];
+	        this.truncated = source["truncated"];
+	        this.clean_omitted = source["clean_omitted"];
 	        this.duration_ms = source["duration_ms"];
 	    }
 	
@@ -5496,6 +5558,7 @@ export namespace update {
 	    name: string;
 	    browser_download_url: string;
 	    size: number;
+	    digest?: string;
 	
 	    static createFrom(source: any = {}) {
 	        return new Asset(source);
@@ -5507,6 +5570,7 @@ export namespace update {
 	        this.name = source["name"];
 	        this.browser_download_url = source["browser_download_url"];
 	        this.size = source["size"];
+	        this.digest = source["digest"];
 	    }
 	}
 	export class Release {

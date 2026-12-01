@@ -1,7 +1,9 @@
-import React from 'react';
-import { AlertTriangle, ShieldAlert, CheckCircle2, Check, Copy, Edit3, Shield, Trash2 } from 'lucide-react';
+import React, { useState, useMemo } from 'react';
+import { AlertTriangle, ShieldAlert, CheckCircle2, Check, Copy, Edit3, Shield, Trash2, Archive, Download, ArrowUpDown } from 'lucide-react';
 import { security } from '../../../wailsjs/go/models';
 import { useTranslation } from '../../i18n/LanguageContext';
+
+export type ScanSortField = 'threat' | 'date' | 'size' | 'path';
 
 interface ScanResultsTableProps {
   scanResult: security.ScanFilesResult;
@@ -16,7 +18,12 @@ interface ScanResultsTableProps {
   onCopy: (text: string) => void;
   onView: (file: security.ScannedFile) => void;
   onQuickExclusion: (path: string) => void;
+  onQuarantine: (file: security.ScannedFile) => void;
   onDelete: (path: string) => void;
+  onBulkExclusion: (paths: string[]) => Promise<void>;
+  onBulkQuarantine: (files: security.ScannedFile[]) => Promise<void>;
+  onBulkDelete: (paths: string[]) => Promise<void>;
+  onExportReport: () => void;
 }
 
 export const ScanResultsTable: React.FC<ScanResultsTableProps> = ({
@@ -32,10 +39,58 @@ export const ScanResultsTable: React.FC<ScanResultsTableProps> = ({
   onCopy,
   onView,
   onQuickExclusion,
+  onQuarantine,
   onDelete,
+  onBulkExclusion,
+  onBulkQuarantine,
+  onBulkDelete,
+  onExportReport,
 }) => {
   const { t } = useTranslation();
+  const [sortBy, setSortBy] = useState<ScanSortField>('threat');
+  const [selectedPaths, setSelectedPaths] = useState<Set<string>>(new Set());
+
   const excludedCount = (scanResult.files || []).filter((f) => f.is_excluded).length;
+
+  const sortedFiles = useMemo(() => {
+    const rank = (lvl: string) => (lvl === 'malicious' ? 0 : lvl === 'suspicious' ? 1 : 2);
+    return [...displayedFiles].sort((a, b) => {
+      switch (sortBy) {
+        case 'threat': {
+          const d = rank(a.threat_level) - rank(b.threat_level);
+          return d !== 0 ? d : b.mod_time.localeCompare(a.mod_time);
+        }
+        case 'date':
+          return b.mod_time.localeCompare(a.mod_time);
+        case 'size':
+          return b.size - a.size;
+        case 'path':
+          return a.path.localeCompare(b.path);
+      }
+    });
+  }, [displayedFiles, sortBy]);
+
+  const allVisibleSelected =
+    sortedFiles.length > 0 && sortedFiles.every((f) => selectedPaths.has(f.path));
+
+  const toggleSelectAll = () => {
+    if (allVisibleSelected) {
+      setSelectedPaths(new Set());
+    } else {
+      setSelectedPaths(new Set(sortedFiles.map((f) => f.path)));
+    }
+  };
+
+  const toggleSelectOne = (p: string) => {
+    setSelectedPaths((prev) => {
+      const next = new Set(prev);
+      if (next.has(p)) next.delete(p);
+      else next.add(p);
+      return next;
+    });
+  };
+
+  const selectedFilesList = sortedFiles.filter((f) => selectedPaths.has(f.path));
 
   return (
     <div className="bg-surface-850 border border-slate-800 rounded-2xl overflow-hidden shadow-sm space-y-0">
@@ -66,7 +121,7 @@ export const ScanResultsTable: React.FC<ScanResultsTableProps> = ({
         </div>
 
         {/* Filter controls */}
-        <div className="flex items-center gap-2.5">
+        <div className="flex flex-wrap items-center gap-2.5">
           <div className="flex items-center gap-1 bg-slate-950 p-0.5 rounded-lg border border-slate-800 text-xs">
             <button
               onClick={() => setThreatFilter('all')}
@@ -97,12 +152,27 @@ export const ScanResultsTable: React.FC<ScanResultsTableProps> = ({
             </button>
           </div>
 
+          <div className="flex items-center gap-1 text-xs text-slate-400">
+            <ArrowUpDown className="w-3 h-3 text-slate-500" />
+            <select
+              value={sortBy}
+              onChange={(e) => setSortBy(e.target.value as ScanSortField)}
+              className="px-2 py-1 bg-slate-900 border border-slate-800 rounded-lg text-xs text-slate-200 focus:outline-none focus:border-indigo-500 cursor-pointer"
+              title={t('fileScanner.sortLabel')}
+            >
+              <option value="threat">{t('fileScanner.sortThreat')}</option>
+              <option value="date">{t('fileScanner.sortDate')}</option>
+              <option value="size">{t('fileScanner.sortSize')}</option>
+              <option value="path">{t('fileScanner.sortPath')}</option>
+            </select>
+          </div>
+
           <input
             type="text"
             placeholder={t('fileScanner.pathFilter')}
             value={tableSearch}
             onChange={(e) => setTableSearch(e.target.value)}
-            className="px-2.5 py-1 bg-slate-900 border border-slate-800 rounded-lg text-xs text-white font-mono focus:outline-none focus:border-indigo-500 w-36 sm:w-48"
+            className="px-2.5 py-1 bg-slate-900 border border-slate-800 rounded-lg text-xs text-white font-mono focus:outline-none focus:border-indigo-500 w-36 sm:w-44"
           />
 
           <label className="flex items-center gap-1.5 text-xs text-slate-400 hover:text-slate-300 cursor-pointer select-none">
@@ -119,14 +189,92 @@ export const ScanResultsTable: React.FC<ScanResultsTableProps> = ({
               </span>
             )}
           </label>
+
+          <button
+            onClick={onExportReport}
+            className="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-medium flex items-center gap-1.5 transition cursor-pointer"
+            title={t('fileScanner.exportReportBtn')}
+          >
+            <Download className="w-3.5 h-3.5 text-indigo-400" />
+            <span>{t('fileScanner.exportReportBtn')}</span>
+          </button>
         </div>
       </div>
+
+      {/* Truncated / Omitted clean files notice */}
+      {scanResult.truncated && (
+        <div className="px-4 py-2.5 bg-amber-500/10 border-b border-amber-500/25 text-amber-300 text-xs flex items-center gap-2">
+          <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0" />
+          <span>{t('fileScanner.truncatedWarning', { count: scanResult.scanned_count })}</span>
+        </div>
+      )}
+      {scanResult.clean_omitted > 0 && (
+        <div className="px-4 py-2 bg-slate-900/70 border-b border-slate-800 text-slate-400 text-xs flex items-center gap-2">
+          <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+          <span>{t('fileScanner.cleanOmittedNotice', { count: scanResult.clean_omitted })}</span>
+        </div>
+      )}
+
+      {/* Bulk actions bar */}
+      {selectedPaths.size > 0 && (
+        <div className="px-4 py-2.5 bg-indigo-950/40 border-b border-indigo-500/30 flex flex-wrap items-center justify-between gap-2 text-xs">
+          <span className="font-semibold text-indigo-200">
+            {t('fileScanner.selectedCount', { count: selectedPaths.size })}
+          </span>
+          <div className="flex items-center gap-2">
+            <button
+              onClick={async () => {
+                await onBulkExclusion(Array.from(selectedPaths));
+                setSelectedPaths(new Set());
+              }}
+              className="px-2.5 py-1 rounded bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-300 border border-emerald-500/30 flex items-center gap-1 transition cursor-pointer"
+            >
+              <Shield className="w-3 h-3" />
+              <span>{t('fileScanner.bulkExcludeBtn')}</span>
+            </button>
+            <button
+              onClick={async () => {
+                await onBulkQuarantine(selectedFilesList);
+                setSelectedPaths(new Set());
+              }}
+              className="px-2.5 py-1 rounded bg-amber-500/15 hover:bg-amber-500/25 text-amber-300 border border-amber-500/30 flex items-center gap-1 transition cursor-pointer"
+            >
+              <Archive className="w-3 h-3" />
+              <span>{t('fileScanner.bulkQuarantineBtn')}</span>
+            </button>
+            <button
+              onClick={async () => {
+                await onBulkDelete(Array.from(selectedPaths));
+                setSelectedPaths(new Set());
+              }}
+              className="px-2.5 py-1 rounded bg-rose-500/15 hover:bg-rose-500/25 text-rose-300 border border-rose-500/30 flex items-center gap-1 transition cursor-pointer"
+            >
+              <Trash2 className="w-3 h-3" />
+              <span>{t('fileScanner.bulkDeleteBtn')}</span>
+            </button>
+            <button
+              onClick={() => setSelectedPaths(new Set())}
+              className="px-2 py-1 rounded text-slate-400 hover:text-white transition cursor-pointer"
+            >
+              {t('fileScanner.clearSelectionBtn')}
+            </button>
+          </div>
+        </div>
+      )}
 
       {/* Files Table */}
       <div className="overflow-x-auto">
         <table className="w-full text-left border-collapse text-xs">
           <thead>
             <tr className="border-b border-slate-800 bg-slate-950/70 text-slate-400 font-semibold uppercase tracking-wider text-[11px]">
+              <th className="py-3 pl-4 pr-2 w-8">
+                <input
+                  type="checkbox"
+                  checked={allVisibleSelected}
+                  onChange={toggleSelectAll}
+                  className="rounded border-slate-700 bg-slate-900 text-indigo-600 focus:ring-0 cursor-pointer"
+                />
+              </th>
               <th className="py-3 px-4">{t('fileScanner.threatStatus')}</th>
               <th className="py-3 px-4">{t('fileScanner.fileAndPath')}</th>
               <th className="py-3 px-4">{t('fileScanner.sizeAndPerms')}</th>
@@ -135,16 +283,16 @@ export const ScanResultsTable: React.FC<ScanResultsTableProps> = ({
             </tr>
           </thead>
           <tbody className="divide-y divide-slate-800/60 font-sans">
-            {displayedFiles.length === 0 ? (
+            {sortedFiles.length === 0 ? (
               <tr>
-                <td colSpan={5} className="py-12 text-center text-slate-500 text-xs">
+                <td colSpan={6} className="py-12 text-center text-slate-500 text-xs">
                   {(scanResult.files || []).length === 0
                     ? t('fileScanner.noFilesMatched')
                     : t('fileScanner.noFilterMatches')}
                 </td>
               </tr>
             ) : (
-              displayedFiles.map((file) => {
+              sortedFiles.map((file) => {
                 const isMalicious = file.threat_level === 'malicious';
                 const isSuspicious = file.threat_level === 'suspicious';
 
@@ -159,6 +307,14 @@ export const ScanResultsTable: React.FC<ScanResultsTableProps> = ({
                         : ''
                     }`}
                   >
+                    <td className="py-3 pl-4 pr-2">
+                      <input
+                        type="checkbox"
+                        checked={selectedPaths.has(file.path)}
+                        onChange={() => toggleSelectOne(file.path)}
+                        className="rounded border-slate-700 bg-slate-900 text-indigo-600 focus:ring-0 cursor-pointer"
+                      />
+                    </td>
                     <td className="py-3 px-4 whitespace-nowrap">
                       {isMalicious ? (
                         <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-rose-500/20 text-rose-300 border border-rose-500/40">
@@ -248,6 +404,14 @@ export const ScanResultsTable: React.FC<ScanResultsTableProps> = ({
                             <Shield className="w-3.5 h-3.5 text-emerald-400" />
                           </button>
                         )}
+
+                        <button
+                          onClick={() => onQuarantine(file)}
+                          className="p-1.5 rounded-lg bg-amber-500/10 hover:bg-amber-500/25 text-amber-400 border border-amber-500/30 transition cursor-pointer"
+                          title={t('fileScanner.quarantineFileTooltip')}
+                        >
+                          <Archive className="w-3.5 h-3.5" />
+                        </button>
 
                         <button
                           onClick={() => onDelete(file.path)}

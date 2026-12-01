@@ -1,6 +1,7 @@
 package security
 
 import (
+	"regexp"
 	"testing"
 
 	"tamestack/internal/db"
@@ -99,5 +100,26 @@ func TestCustomSignatureValidation(t *testing.T) {
 	_, err = svc.SaveFileSignature(nil, FileSecuritySignature{Name: "Rule 1", Pattern: "[a-z"})
 	if err == nil {
 		t.Fatal("expected error on unclosed regex bracket")
+	}
+}
+
+func TestWebshellRegexPatternCompilesAndMatches(t *testing.T) {
+	re, err := regexp.Compile("(?i)" + webshellRegexPattern)
+	if err != nil {
+		t.Fatalf("webshellRegexPattern failed to compile: %v", err)
+	}
+	samples := []string{
+		`eval(base64_decode($_POST['x']))`,
+		`eval(hex2bin($payload))`,
+		`call_user_func($_POST['fn'], $_GET['arg'])`,
+		`auto_prepend_file = /tmp/shell.php`,
+	}
+	for _, s := range samples {
+		if !re.MatchString(s) {
+			t.Errorf("expected webshellRegexPattern to match %q", s)
+		}
+	}
+	if re.MatchString(`echo "Hello World";`) {
+		t.Errorf("did not expect webshellRegexPattern to match benign PHP")
 	}
 }

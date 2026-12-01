@@ -98,6 +98,13 @@ type FileSecurityStore interface {
 	GetFileSecuritySignature(ctx context.Context, id string) (*FileSecuritySignatureRecord, error)
 	DeleteFileSecuritySignature(ctx context.Context, id string) error
 	ToggleFileSecuritySignature(ctx context.Context, id string, enabled bool) error
+	SaveFileSecurityQuarantine(ctx context.Context, q *FileSecurityQuarantineRecord) error
+	ListFileSecurityQuarantine(ctx context.Context, serverID string) ([]*FileSecurityQuarantineRecord, error)
+	GetFileSecurityQuarantine(ctx context.Context, id string) (*FileSecurityQuarantineRecord, error)
+	DeleteFileSecurityQuarantine(ctx context.Context, id string) error
+	SaveFileSecurityHistory(ctx context.Context, h *FileSecurityHistoryRecord) error
+	ListFileSecurityHistory(ctx context.Context, serverID string, limit int) ([]*FileSecurityHistoryRecord, error)
+	DeleteFileSecurityHistory(ctx context.Context, id string) error
 }
 
 type ProvisioningStore interface {

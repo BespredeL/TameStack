@@ -1,5 +1,5 @@
-import React, { useState, useMemo } from 'react';
-import { Sliders, Shield, Plus, Trash2, Edit2, CheckCircle2, XCircle, AlertTriangle, Sparkles, BookOpen } from 'lucide-react';
+import React, { useState, useMemo, useRef } from 'react';
+import { Sliders, Shield, Plus, Trash2, Edit2, CheckCircle2, XCircle, AlertTriangle, Sparkles, BookOpen, Loader2, Download, Upload } from 'lucide-react';
 import { ModalShell } from '../common/ModalShell';
 import { security } from '../../../wailsjs/go/models';
 import { useTranslation } from '../../i18n/LanguageContext';
@@ -28,32 +28,88 @@ export const SignaturesModal: React.FC<SignaturesModalProps> = ({
 
   // Form state
   const [editingId, setEditingId] = useState<string | null>(null);
+  const [editingEnabled, setEditingEnabled] = useState<boolean>(true);
+  const [editingServerId, setEditingServerId] = useState<string>('');
   const [name, setName] = useState('');
   const [pattern, setPattern] = useState('');
   const [threatLevel, setThreatLevel] = useState<string>('malicious');
   const [description, setDescription] = useState('');
   const [isSaving, setIsSaving] = useState(false);
   const [testString, setTestString] = useState('');
+  const [importError, setImportError] = useState<string | null>(null);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   // Live regex tester calculation
   const regexTestResult = useMemo(() => {
     if (!pattern.trim()) {
-      return { status: 'empty', message: '' };
+      return { status: 'empty', message: '', matchedText: '' };
+    }
+    if (/\(\?[=!<]/.test(pattern)) {
+      return { status: 'invalid', message: t('fileScanner.regexInvalid'), matchedText: '' };
     }
     let re: RegExp;
     try {
       re = new RegExp(pattern, 'i');
     } catch (e: any) {
-      return { status: 'invalid', message: e?.message || t('fileScanner.regexInvalid') };
+      return { status: 'invalid', message: e?.message || t('fileScanner.regexInvalid'), matchedText: '' };
     }
     if (!testString) {
-      return { status: 'valid', message: '' };
+      return { status: 'valid', message: '', matchedText: '' };
     }
-    if (re.test(testString)) {
-      return { status: 'match', message: t('fileScanner.regexMatchFound') };
+    const m = re.exec(testString);
+    if (m) {
+      return { status: 'match', message: t('fileScanner.regexMatchFound'), matchedText: m[0] };
     }
-    return { status: 'no-match', message: t('fileScanner.regexNoMatch') };
+    return { status: 'no-match', message: t('fileScanner.regexNoMatch'), matchedText: '' };
   }, [pattern, testString, t]);
+
+  const handleExportSignatures = () => {
+    const payload = signatures.map(({ name: n, pattern: p, threat_level, description: d, enabled }) => ({
+      name: n,
+      pattern: p,
+      threat_level,
+      description: d,
+      enabled,
+    }));
+    const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `tamestack-signatures-${Date.now()}.json`;
+    a.click();
+    URL.revokeObjectURL(url);
+  };
+
+  const handleImportSignatures = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setImportError(null);
+    try {
+      const text = await file.text();
+      const parsed = JSON.parse(text);
+      if (!Array.isArray(parsed)) throw new Error('Expected JSON array');
+      for (const item of parsed) {
+        if (!item?.name || !item?.pattern) continue;
+        await onSaveSignature(
+          new security.FileSecuritySignature({
+            id: '',
+            server_id: '',
+            name: String(item.name),
+            pattern: String(item.pattern),
+            threat_level: item.threat_level === 'suspicious' ? 'suspicious' : 'malicious',
+            description: String(item.description || ''),
+            enabled: item.enabled !== false,
+            created_at: '',
+            updated_at: '',
+          })
+        );
+      }
+    } catch (err: any) {
+      setImportError(t('fileScanner.importErrorToast', { error: err?.message || 'Invalid JSON' }));
+    } finally {
+      if (fileInputRef.current) fileInputRef.current.value = '';
+    }
+  };
 
   const handleApplyPreset = (presetName: string, presetPattern: string, presetLevel: string, presetDesc: string) => {
     setName(presetName);
@@ -64,6 +120,8 @@ export const SignaturesModal: React.FC<SignaturesModalProps> = ({
 
   const handleStartEdit = (sig: security.FileSecuritySignature) => {
     setEditingId(sig.id);
+    setEditingEnabled(sig.enabled);
+    setEditingServerId(sig.server_id || '');
     setName(sig.name);
     setPattern(sig.pattern);
     setThreatLevel(sig.threat_level || 'malicious');
@@ -73,6 +131,8 @@ export const SignaturesModal: React.FC<SignaturesModalProps> = ({
 
   const handleCancelEdit = () => {
     setEditingId(null);
+    setEditingEnabled(true);
+    setEditingServerId('');
     setName('');
     setPattern('');
     setThreatLevel('malicious');
@@ -82,29 +142,25 @@ export const SignaturesModal: React.FC<SignaturesModalProps> = ({
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!name.trim() || !pattern.trim()) return;
-
-    try {
-      new RegExp(pattern);
-    } catch (err: any) {
-      return;
-    }
+    if (!name.trim() || !pattern.trim() || regexTestResult.status === 'invalid') return;
 
     setIsSaving(true);
     try {
       const sig = new security.FileSecuritySignature({
         id: editingId || '',
-        server_id: '',
+        server_id: editingId ? editingServerId : '',
         name: name.trim(),
         pattern: pattern.trim(),
         threat_level: threatLevel,
         description: description.trim(),
-        enabled: true,
+        enabled: editingId ? editingEnabled : true,
         created_at: '',
         updated_at: '',
       });
       await onSaveSignature(sig);
       handleCancelEdit();
+    } catch {
+      // Error toast is handled by the caller
     } finally {
       setIsSaving(false);
     }
@@ -225,7 +281,7 @@ export const SignaturesModal: React.FC<SignaturesModalProps> = ({
                         'Crypto Miner',
                         '(stratum\\+tcp|monerohash|xmrig|minergate|cryptonight)',
                         'malicious',
-                        'Обнаружение скрытых майнинг-пулов и бинарных скриптов майнеров'
+                        t('fileScanner.presetCryptoMinerDesc')
                       )
                     }
                     className="text-[11px] px-2.5 py-1 rounded-lg bg-slate-900 hover:bg-slate-800 text-slate-300 border border-slate-700/60 transition-colors"
@@ -239,7 +295,7 @@ export const SignaturesModal: React.FC<SignaturesModalProps> = ({
                         'Python Reverse Shell',
                         '(socket\\.socket|pty\\.spawn|subprocess\\.Popen.*\\/bin\\/(ba)?sh)',
                         'malicious',
-                        'Поиск сетевых реверс-шеллов на Python'
+                        t('fileScanner.presetPyReverseShellDesc')
                       )
                     }
                     className="text-[11px] px-2.5 py-1 rounded-lg bg-slate-900 hover:bg-slate-800 text-slate-300 border border-slate-700/60 transition-colors"
@@ -253,7 +309,7 @@ export const SignaturesModal: React.FC<SignaturesModalProps> = ({
                         'Base64 + Strrev / Rot13',
                         '(strrev\\s*\\(|str_rot13\\s*\\()\\s*[\'"][A-Za-z0-9+/=]{20,}',
                         'suspicious',
-                        'Обфусцированные пейлоады с переворотом строк или rot13'
+                        t('fileScanner.presetObfuscatedPhpDesc')
                       )
                     }
                     className="text-[11px] px-2.5 py-1 rounded-lg bg-slate-900 hover:bg-slate-800 text-slate-300 border border-slate-700/60 transition-colors"
@@ -267,7 +323,7 @@ export const SignaturesModal: React.FC<SignaturesModalProps> = ({
                         'Bash Reverse Shell',
                         '(\\$\\{[^}]+\\}){4,}|(base64\\s+-d\\s*\\|\\s*(sh|bash))',
                         'malicious',
-                        'Обфусцированные команды в командной оболочке bash'
+                        t('fileScanner.presetBashReverseShellDesc')
                       )
                     }
                     className="text-[11px] px-2.5 py-1 rounded-lg bg-slate-900 hover:bg-slate-800 text-slate-300 border border-slate-700/60 transition-colors"
@@ -340,14 +396,19 @@ export const SignaturesModal: React.FC<SignaturesModalProps> = ({
                     </span>
                   )}
                 </div>
-                <Input
-                  type="text"
-                  sizeVariant="sm"
+                <textarea
+                  rows={2}
                   placeholder={t('fileScanner.testStringPlaceholder')}
                   value={testString}
                   onChange={(e) => setTestString(e.target.value)}
-                  className="font-mono text-xs"
+                  className="w-full px-3 py-2 bg-slate-950 border border-slate-800 rounded-lg text-xs text-white font-mono focus:outline-none focus:border-indigo-500 resize-y"
                 />
+                {regexTestResult.status === 'match' && regexTestResult.matchedText && (
+                  <div className="text-[11px] text-emerald-300 font-mono bg-emerald-950/40 border border-emerald-500/30 rounded px-2.5 py-1 break-all">
+                    <span className="text-slate-400 mr-1.5">{t('fileScanner.matchedFragmentLabel')}</span>
+                    <span className="text-emerald-300 font-semibold">{regexTestResult.matchedText}</span>
+                  </div>
+                )}
               </div>
 
               <div>
@@ -387,11 +448,51 @@ export const SignaturesModal: React.FC<SignaturesModalProps> = ({
 
             {/* List of Custom Signatures */}
             <div className="space-y-3">
-              <h4 className="text-xs font-bold text-slate-300 uppercase tracking-wider">
-                {t('fileScanner.activeSignaturesHeader', { count: signatures.length })}
-              </h4>
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h4 className="text-xs font-bold text-slate-300 uppercase tracking-wider">
+                  {t('fileScanner.activeSignaturesHeader', { count: signatures.length })}
+                </h4>
+                <div className="flex items-center gap-2">
+                  <input
+                    ref={fileInputRef}
+                    type="file"
+                    accept="application/json,.json"
+                    onChange={handleImportSignatures}
+                    className="hidden"
+                  />
+                  <Button
+                    type="button"
+                    variant="secondary"
+                    size="xs"
+                    onClick={() => fileInputRef.current?.click()}
+                    icon={<Upload className="w-3 h-3" />}
+                  >
+                    {t('fileScanner.importJsonBtn')}
+                  </Button>
+                  <Button
+                    type="button"
+                    variant="secondary"
+                    size="xs"
+                    disabled={signatures.length === 0}
+                    onClick={handleExportSignatures}
+                    icon={<Download className="w-3 h-3" />}
+                  >
+                    {t('fileScanner.exportJsonBtn')}
+                  </Button>
+                </div>
+              </div>
+              {importError && (
+                <div className="text-xs text-rose-400 bg-rose-500/10 border border-rose-500/25 rounded-lg px-3 py-2">
+                  {importError}
+                </div>
+              )}
 
-              {signatures.length === 0 ? (
+              {isLoading && signatures.length === 0 ? (
+                <div className="p-8 text-center border border-dashed border-slate-800 rounded-xl text-slate-400 text-xs flex items-center justify-center gap-2">
+                  <Loader2 className="w-4 h-4 animate-spin text-indigo-400" />
+                  <span>{t('fileScanner.loadingSignatures')}</span>
+                </div>
+              ) : signatures.length === 0 ? (
                 <div className="p-8 text-center border border-dashed border-slate-800 rounded-xl text-slate-500 text-xs">
                   {t('fileScanner.emptySignaturesText')}
                 </div>

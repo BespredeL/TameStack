@@ -44,6 +44,32 @@ type FileSecuritySignatureRecord struct {
 	UpdatedAt   time.Time `json:"updated_at"`
 }
 
+// FileSecurityQuarantineRecord represents a quarantined file on a server.
+type FileSecurityQuarantineRecord struct {
+	ID             string    `json:"id"`
+	ServerID       string    `json:"server_id"`
+	OriginalPath   string    `json:"original_path"`
+	QuarantinePath string    `json:"quarantine_path"`
+	Permissions    string    `json:"permissions"`
+	Owner          string    `json:"owner"`
+	SizeBytes      int64     `json:"size_bytes"`
+	Reasons        string    `json:"reasons"`
+	CreatedAt      time.Time `json:"created_at"`
+}
+
+// FileSecurityHistoryRecord represents a scan or snapshot comparison summary.
+type FileSecurityHistoryRecord struct {
+	ID          string    `json:"id"`
+	ServerID    string    `json:"server_id"`
+	ScanType    string    `json:"scan_type"` // "scan" | "snapshot_diff"
+	BasePath    string    `json:"base_path"`
+	Summary     string    `json:"summary"`
+	ThreatCount int       `json:"threat_count"`
+	FilesCount  int       `json:"files_count"`
+	DurationMs  int64     `json:"duration_ms"`
+	CreatedAt   time.Time `json:"created_at"`
+}
+
 // SaveFileSecurityExclusion inserts or updates an exclusion.
 func (d *DB) SaveFileSecurityExclusion(ctx context.Context, e *FileSecurityExclusionRecord) error {
 	if e.ID == "" {
@@ -283,6 +309,136 @@ func (d *DB) ToggleFileSecuritySignature(ctx context.Context, id string, enabled
 	_, err := d.ExecContext(ctx, "UPDATE file_security_signatures SET enabled = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?;", enabledInt, id)
 	if err != nil {
 		return fmt.Errorf("failed to toggle file security signature: %w", err)
+	}
+	return nil
+}
+
+// SaveFileSecurityQuarantine inserts a quarantined file record.
+func (d *DB) SaveFileSecurityQuarantine(ctx context.Context, q *FileSecurityQuarantineRecord) error {
+	if q.ID == "" {
+		q.ID = uuid.New().String()
+	}
+	if q.CreatedAt.IsZero() {
+		q.CreatedAt = time.Now()
+	}
+	query := `
+		INSERT INTO file_security_quarantine (id, server_id, original_path, quarantine_path, permissions, owner, size_bytes, reasons, created_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?);
+	`
+	_, err := d.ExecContext(ctx, query, q.ID, q.ServerID, q.OriginalPath, q.QuarantinePath, q.Permissions, q.Owner, q.SizeBytes, q.Reasons, q.CreatedAt)
+	if err != nil {
+		return fmt.Errorf("failed to save file security quarantine record: %w", err)
+	}
+	return nil
+}
+
+// ListFileSecurityQuarantine returns quarantined files for a server.
+func (d *DB) ListFileSecurityQuarantine(ctx context.Context, serverID string) ([]*FileSecurityQuarantineRecord, error) {
+	query := `
+		SELECT id, server_id, original_path, quarantine_path, permissions, owner, size_bytes, reasons, created_at
+		FROM file_security_quarantine
+		WHERE server_id = ?
+		ORDER BY created_at DESC;
+	`
+	rows, err := d.QueryContext(ctx, query, serverID)
+	if err != nil {
+		return nil, fmt.Errorf("failed to list file security quarantine: %w", err)
+	}
+	defer rows.Close()
+
+	var result []*FileSecurityQuarantineRecord
+	for rows.Next() {
+		var r FileSecurityQuarantineRecord
+		if err := rows.Scan(&r.ID, &r.ServerID, &r.OriginalPath, &r.QuarantinePath, &r.Permissions, &r.Owner, &r.SizeBytes, &r.Reasons, &r.CreatedAt); err != nil {
+			return nil, fmt.Errorf("failed to scan file security quarantine: %w", err)
+		}
+		result = append(result, &r)
+	}
+	return result, rows.Err()
+}
+
+// GetFileSecurityQuarantine returns a quarantined file record by ID.
+func (d *DB) GetFileSecurityQuarantine(ctx context.Context, id string) (*FileSecurityQuarantineRecord, error) {
+	query := `
+		SELECT id, server_id, original_path, quarantine_path, permissions, owner, size_bytes, reasons, created_at
+		FROM file_security_quarantine
+		WHERE id = ?;
+	`
+	var r FileSecurityQuarantineRecord
+	err := d.QueryRowContext(ctx, query, id).Scan(
+		&r.ID, &r.ServerID, &r.OriginalPath, &r.QuarantinePath, &r.Permissions, &r.Owner, &r.SizeBytes, &r.Reasons, &r.CreatedAt,
+	)
+	if err == sql.ErrNoRows {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("failed to get file security quarantine: %w", err)
+	}
+	return &r, nil
+}
+
+// DeleteFileSecurityQuarantine deletes a quarantine record by ID.
+func (d *DB) DeleteFileSecurityQuarantine(ctx context.Context, id string) error {
+	_, err := d.ExecContext(ctx, "DELETE FROM file_security_quarantine WHERE id = ?;", id)
+	if err != nil {
+		return fmt.Errorf("failed to delete file security quarantine: %w", err)
+	}
+	return nil
+}
+
+// SaveFileSecurityHistory saves a scan or snapshot comparison summary.
+func (d *DB) SaveFileSecurityHistory(ctx context.Context, h *FileSecurityHistoryRecord) error {
+	if h.ID == "" {
+		h.ID = uuid.New().String()
+	}
+	if h.CreatedAt.IsZero() {
+		h.CreatedAt = time.Now()
+	}
+	query := `
+		INSERT INTO file_security_history (id, server_id, scan_type, base_path, summary, threat_count, files_count, duration_ms, created_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?);
+	`
+	_, err := d.ExecContext(ctx, query, h.ID, h.ServerID, h.ScanType, h.BasePath, h.Summary, h.ThreatCount, h.FilesCount, h.DurationMs, h.CreatedAt)
+	if err != nil {
+		return fmt.Errorf("failed to save file security history: %w", err)
+	}
+	return nil
+}
+
+// ListFileSecurityHistory returns recent scan/comparison history for a server.
+func (d *DB) ListFileSecurityHistory(ctx context.Context, serverID string, limit int) ([]*FileSecurityHistoryRecord, error) {
+	if limit <= 0 || limit > 100 {
+		limit = 30
+	}
+	query := `
+		SELECT id, server_id, scan_type, base_path, summary, threat_count, files_count, duration_ms, created_at
+		FROM file_security_history
+		WHERE server_id = ?
+		ORDER BY created_at DESC
+		LIMIT ?;
+	`
+	rows, err := d.QueryContext(ctx, query, serverID, limit)
+	if err != nil {
+		return nil, fmt.Errorf("failed to list file security history: %w", err)
+	}
+	defer rows.Close()
+
+	var result []*FileSecurityHistoryRecord
+	for rows.Next() {
+		var r FileSecurityHistoryRecord
+		if err := rows.Scan(&r.ID, &r.ServerID, &r.ScanType, &r.BasePath, &r.Summary, &r.ThreatCount, &r.FilesCount, &r.DurationMs, &r.CreatedAt); err != nil {
+			return nil, fmt.Errorf("failed to scan file security history: %w", err)
+		}
+		result = append(result, &r)
+	}
+	return result, rows.Err()
+}
+
+// DeleteFileSecurityHistory deletes a history entry by ID.
+func (d *DB) DeleteFileSecurityHistory(ctx context.Context, id string) error {
+	_, err := d.ExecContext(ctx, "DELETE FROM file_security_history WHERE id = ?;", id)
+	if err != nil {
+		return fmt.Errorf("failed to delete file security history: %w", err)
 	}
 	return nil
 }

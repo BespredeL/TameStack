@@ -1,7 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { getErrorMessage } from '../../utils/errors';
 
-import { FileText, Trash2, CheckCircle2, AlertTriangle, Loader2, Save } from 'lucide-react';
+import { FileText, Trash2, CheckCircle2, AlertTriangle, Loader2, Save, Archive, Sparkles } from 'lucide-react';
 import { ModalShell } from '../common/ModalShell';
 import { CodeEditor } from '../common/CodeEditor';
 import { security } from '../../../wailsjs/go/models';
@@ -14,9 +14,10 @@ interface FileViewerModalProps {
   serverId: string;
   onClose: () => void;
   onDelete: (path: string) => void;
+  onQuarantine?: (file: security.ScannedFile) => void;
 }
 
-export const FileViewerModal: React.FC<FileViewerModalProps> = ({ file, serverId, onClose, onDelete }) => {
+export const FileViewerModal: React.FC<FileViewerModalProps> = ({ file, serverId, onClose, onDelete, onQuarantine }) => {
   const { t } = useTranslation();
   const [fileContent, setFileContent] = useState('');
   const [isFileLoading, setIsFileLoading] = useState(true);
@@ -35,7 +36,19 @@ export const FileViewerModal: React.FC<FileViewerModalProps> = ({ file, serverId
         if (!cancelled) setFileSaveError(t('fileScanner.readFileError', { error: getErrorMessage(err) }));
       })
       .finally(() => { if (!cancelled) setIsFileLoading(false); });
-    return () => { cancelled = true; };
+    const handleAnalyzeWithAI = () => {
+    const prompt = t('fileScanner.aiAnalyzePrompt', {
+      path: file.path,
+      content: fileContent.slice(0, 6000),
+    });
+    navigator.clipboard.writeText(prompt);
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'i', ctrlKey: true, bubbles: true }));
+  };
+
+  const matchedLineMatch = (file.reasons || []).join(' ').match(/(?:строка|line)\s+(\d+)/i);
+  const matchedLineNum = matchedLineMatch ? parseInt(matchedLineMatch[1], 10) : null;
+
+  return () => { cancelled = true; };
   }, [file.path, serverId]);
 
   const handleSaveFile = async () => {
@@ -52,6 +65,18 @@ export const FileViewerModal: React.FC<FileViewerModalProps> = ({ file, serverId
       setIsSavingFile(false);
     }
   };
+
+  const handleAnalyzeWithAI = () => {
+    const prompt = t('fileScanner.aiAnalyzePrompt', {
+      path: file.path,
+      content: fileContent.slice(0, 6000),
+    });
+    navigator.clipboard.writeText(prompt);
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'i', ctrlKey: true, bubbles: true }));
+  };
+
+  const matchedLineMatch = (file.reasons || []).join(' ').match(/(?:строка|line)\s+(\d+)/i);
+  const matchedLineNum = matchedLineMatch ? parseInt(matchedLineMatch[1], 10) : null;
 
   return (
     <ModalShell
@@ -77,17 +102,54 @@ export const FileViewerModal: React.FC<FileViewerModalProps> = ({ file, serverId
         </span>
       }
       headerActions={
-        <Button
-          variant="danger"
-          size="sm"
-          onClick={() => onDelete(file.path)}
-          icon={<Trash2 className="w-3.5 h-3.5" />}
-          title={t('fileScanner.deleteMaliciousTooltip')}
-        >
-          {t('fileScanner.deleteBtn')}
-        </Button>
+        <div className="flex items-center gap-2">
+          <Button
+            variant="secondary"
+            size="sm"
+            onClick={handleAnalyzeWithAI}
+            disabled={isFileLoading}
+            icon={<Sparkles className="w-3.5 h-3.5 text-indigo-400" />}
+            title={t('fileScanner.aiAnalyzeBtn')}
+          >
+            {t('fileScanner.aiAnalyzeBtn')}
+          </Button>
+          {onQuarantine && (
+            <Button
+              variant="secondary"
+              size="sm"
+              onClick={() => onQuarantine(file)}
+              icon={<Archive className="w-3.5 h-3.5 text-amber-400" />}
+              title={t('fileScanner.quarantineFileTooltip')}
+            >
+              {t('fileScanner.quarantineBtn')}
+            </Button>
+          )}
+          <Button
+            variant="danger"
+            size="sm"
+            onClick={() => onDelete(file.path)}
+            icon={<Trash2 className="w-3.5 h-3.5" />}
+            title={t('fileScanner.deleteMaliciousTooltip')}
+          >
+            {t('fileScanner.deleteBtn')}
+          </Button>
+        </div>
       }
     >
+      {/* Threat / Matched line notice */}
+      {(matchedLineNum || (file.reasons && file.reasons.length > 0)) && (
+        <div className="px-6 py-2 bg-amber-500/10 border-b border-amber-500/25 text-amber-200 text-xs flex flex-wrap items-center gap-2 shrink-0">
+          <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0" />
+          {matchedLineNum && (
+            <span className="font-mono font-bold px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-300">
+              {t('fileScanner.matchedLineNotice', { line: matchedLineNum })}
+            </span>
+          )}
+          {file.reasons && file.reasons.length > 0 && (
+            <span>{file.reasons.join(' • ')}</span>
+          )}
+        </div>
+      )}
       {/* Notification messages - edge-to-edge under header */}
       {fileSaveSuccess && (
         <div className="px-6 py-2.5 bg-emerald-500/10 border-b border-emerald-500/30 text-emerald-300 text-xs flex items-center gap-2 shrink-0">

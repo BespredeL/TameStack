@@ -1,8 +1,18 @@
 package main
 
 import (
+	"context"
+	"sync"
+
+	wailsRuntime "github.com/wailsapp/wails/v2/pkg/runtime"
+
 	"tamestack/internal/db"
 	"tamestack/internal/modules/security"
+)
+
+var (
+	securityScanMu     sync.Mutex
+	securityScanCancel context.CancelFunc
 )
 
 // --- Security & Monitoring RPC ---
@@ -133,8 +143,33 @@ func (a *App) CheckEndpoint(targetURL string) (*security.SiteEndpointCheck, erro
 
 func (a *App) ScanSecurityFiles(req security.ScanFilesRequest) (*security.ScanFilesResult, error) {
 	return withLock(a, func() (*security.ScanFilesResult, error) {
-		return a.securityService.ScanFiles(a.ctx, req)
+		ctx, cancel := context.WithCancel(a.ctx)
+		securityScanMu.Lock()
+		if securityScanCancel != nil {
+			securityScanCancel()
+		}
+		securityScanCancel = cancel
+		securityScanMu.Unlock()
+
+		defer func() {
+			cancel()
+			securityScanMu.Lock()
+			securityScanCancel = nil
+			securityScanMu.Unlock()
+		}()
+
+		return a.securityService.ScanFilesWithProgress(ctx, req, func(p security.ScanProgress) {
+			wailsRuntime.EventsEmit(a.ctx, "security:scan:progress", p)
+		})
 	})
+}
+
+func (a *App) CancelSecurityScan() {
+	securityScanMu.Lock()
+	defer securityScanMu.Unlock()
+	if securityScanCancel != nil {
+		securityScanCancel()
+	}
 }
 
 func (a *App) DeleteSecurityFile(serverID, filePath string) error {
@@ -226,4 +261,43 @@ func (a *App) ToggleFileSecuritySignature(id string, enabled bool) error {
 		return err
 	}
 	return a.securityService.ToggleFileSignature(a.ctx, id, enabled)
+}
+
+func (a *App) QuarantineSecurityFile(serverID, filePath, reasons string) (*security.FileSecurityQuarantineItem, error) {
+	return withLock(a, func() (*security.FileSecurityQuarantineItem, error) {
+		return a.securityService.QuarantineScannedFile(a.ctx, serverID, filePath, reasons)
+	})
+}
+
+func (a *App) ListQuarantinedFiles(serverID string) ([]security.FileSecurityQuarantineItem, error) {
+	return withLock(a, func() ([]security.FileSecurityQuarantineItem, error) {
+		return a.securityService.ListQuarantinedFiles(a.ctx, serverID)
+	})
+}
+
+func (a *App) RestoreQuarantinedFile(id string) error {
+	if err := a.requireUnlocked(); err != nil {
+		return err
+	}
+	return a.securityService.RestoreQuarantinedFile(a.ctx, id)
+}
+
+func (a *App) DeleteQuarantinedFile(id string) error {
+	if err := a.requireUnlocked(); err != nil {
+		return err
+	}
+	return a.securityService.DeleteQuarantinedFile(a.ctx, id)
+}
+
+func (a *App) ListFileSecurityHistory(serverID string) ([]security.FileSecurityHistoryItem, error) {
+	return withLock(a, func() ([]security.FileSecurityHistoryItem, error) {
+		return a.securityService.ListFileSecurityHistory(a.ctx, serverID)
+	})
+}
+
+func (a *App) DeleteFileSecurityHistory(id string) error {
+	if err := a.requireUnlocked(); err != nil {
+		return err
+	}
+	return a.securityService.DeleteFileSecurityHistory(a.ctx, id)
 }

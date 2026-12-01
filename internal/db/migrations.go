@@ -646,6 +646,44 @@ func getMigrationsList() []Migration {
 				return nil
 			},
 		},
+		{
+			Version: 13,
+			Name:    "013_file_security_quarantine_and_history",
+			Up: func(tx *sql.Tx) error {
+				queries := []string{
+					`CREATE TABLE IF NOT EXISTS file_security_quarantine (
+						id TEXT PRIMARY KEY,
+						server_id TEXT NOT NULL,
+						original_path TEXT NOT NULL,
+						quarantine_path TEXT NOT NULL,
+						permissions TEXT NOT NULL DEFAULT '',
+						owner TEXT NOT NULL DEFAULT '',
+						size_bytes INTEGER NOT NULL DEFAULT 0,
+						reasons TEXT NOT NULL DEFAULT '',
+						created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+					);`,
+					`CREATE INDEX IF NOT EXISTS idx_file_security_quarantine_server ON file_security_quarantine(server_id);`,
+					`CREATE TABLE IF NOT EXISTS file_security_history (
+						id TEXT PRIMARY KEY,
+						server_id TEXT NOT NULL,
+						scan_type TEXT NOT NULL,
+						base_path TEXT NOT NULL,
+						summary TEXT NOT NULL DEFAULT '',
+						threat_count INTEGER NOT NULL DEFAULT 0,
+						files_count INTEGER NOT NULL DEFAULT 0,
+						duration_ms INTEGER NOT NULL DEFAULT 0,
+						created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+					);`,
+					`CREATE INDEX IF NOT EXISTS idx_file_security_history_server ON file_security_history(server_id);`,
+				}
+				for _, q := range queries {
+					if _, err := tx.Exec(q); err != nil {
+						return fmt.Errorf("failed executing query in migration 13: %w", err)
+					}
+				}
+				return nil
+			},
+		},
 	}
 }
 

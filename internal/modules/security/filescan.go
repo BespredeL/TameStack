@@ -18,7 +18,7 @@ import (
 	"tamestack/internal/ssh"
 )
 
-var webshellRegexPattern = `eval\s*\(.*(base64_decode|gzinflate|str_rot13|gzuncompress|bzdecompress)|assert\s*\(\s*\$_(POST|GET|REQUEST|COOKIE)|(system|shell_exec|exec|passthru|popen|proc_open)\s*\(\s*\$_(POST|GET|REQUEST|COOKIE)|\$_POST\[.+\]\s*\(\s*\$_POST|(c99shell|r57shell|WSO_VERSION|FilesMan|ALFA_DATA|Mini\s*Shell|b374k)|(preg_replace|mb_ereg_replace)\s*\(.*[\x27\x22]/e[\x27\x22]`
+var webshellRegexPattern = `eval\s*\(.*(base64_decode|gzinflate|str_rot13|gzuncompress|bzdecompress|hex2bin)|assert\s*\(\s*\$_(POST|GET|REQUEST|COOKIE)|(system|shell_exec|exec|passthru|popen|proc_open|call_user_func|call_user_func_array|create_function)\s*\(.*\$_(POST|GET|REQUEST|COOKIE)|\$_POST\[.+\]\s*\(\s*\$_POST|(c99shell|r57shell|WSO_VERSION|FilesMan|ALFA_DATA|Mini\s*Shell|b374k)|(preg_replace|mb_ereg_replace)\s*\(.*[\x27\x22]/e[\x27\x22]|(auto_prepend_file|auto_append_file)\s*=`
 
 var uploadDirNames = []string{
 	"upload", "uploads", "wp-content/uploads", "images", "img", "media", "cache", "tmp", "storage/app/public",
@@ -39,6 +39,12 @@ type SnapshotManifestEntry struct {
 
 // ScanFiles searches for recently changed and suspicious files.
 func (s *Service) ScanFiles(ctx context.Context, req ScanFilesRequest) (*ScanFilesResult, error) {
+	return s.ScanFilesWithProgress(ctx, req, nil)
+}
+
+// ScanFilesWithProgress searches for recently changed and suspicious files in batches,
+// reporting live progress and keeping server load low with nice.
+func (s *Service) ScanFilesWithProgress(ctx context.Context, req ScanFilesRequest, onProgress func(ScanProgress)) (*ScanFilesResult, error) {
 	start := time.Now()
 	cleanPath := path.Clean(strings.TrimSpace(req.BasePath))
 	if cleanPath == "" || cleanPath == "." || !strings.HasPrefix(cleanPath, "/") {
@@ -90,19 +96,28 @@ func (s *Service) ScanFiles(ctx context.Context, req ScanFilesRequest) (*ScanFil
 	}
 
 	limit := req.MaxResults
-	if limit <= 0 || limit > 1000 {
-		limit = 500
+	if limit < 0 || limit > 10000 {
+		limit = 0
 	}
 
-	// Uses native GNU find -printf for zero subshell overhead.
+	if onProgress != nil {
+		onProgress(ScanProgress{Phase: "discovering"})
+	}
+
+	headClause := ""
+	if limit > 0 {
+		headClause = fmt.Sprintf(" | head -n %d", limit+1)
+	}
+
+	// Uses native GNU find -printf for zero subshell overhead, with stat fallback for BusyBox/BSD.
 	findCmd := fmt.Sprintf(
 		`TARGET=%s
 if [ ! -d "$TARGET" ]; then
   echo "DIR_NOT_FOUND"
   exit 2
 fi
-find "$TARGET" -xdev \( -path '*/vendor/*' -prune -o -path '*/node_modules/*' -prune -o -path '*/.git/*' -prune -o -path '*/cache/*' -prune \) -o -type f %s %s -size -10M -printf '%%p\t%%s\t%%m\t%%u:%%g\t%%Ts\n' 2>/dev/null | head -n %d`,
-		ssh.ShellEscape(cleanPath), timeArg, typeArg, limit,
+(nice -n 19 find "$TARGET" -xdev \( -path '*/vendor/*' -prune -o -path '*/node_modules/*' -prune -o -path '*/.git/*' -prune -o -path '*/cache/*' -prune \) -o -type f %s %s -size -10M -printf '%%p\t%%s\t%%m\t%%u:%%g\t%%Ts\n' 2>/dev/null || nice -n 19 find "$TARGET" -xdev \( -path '*/vendor/*' -prune -o -path '*/node_modules/*' -prune -o -path '*/.git/*' -prune -o -path '*/cache/*' -prune \) -o -type f %s %s -size -10M -exec stat -c '%%n\t%%s\t%%a\t%%U:%%G\t%%Y' {} + 2>/dev/null)%s`,
+		ssh.ShellEscape(cleanPath), timeArg, typeArg, timeArg, typeArg, headClause,
 	)
 
 	out, err := s.execCmd(ctx, client, findCmd)
@@ -146,6 +161,12 @@ find "$TARGET" -xdev \( -path '*/vendor/*' -prune -o -path '*/node_modules/*' -p
 			Snippet:       "",
 			IsExcluded:    isExcluded,
 		})
+	}
+
+	truncated := false
+	if limit > 0 && len(scannedFiles) > limit {
+		truncated = true
+		scannedFiles = scannedFiles[:limit]
 	}
 
 	threatCount := 0
@@ -203,10 +224,13 @@ find "$TARGET" -xdev \( -path '*/vendor/*' -prune -o -path '*/node_modules/*' -p
 			}
 		}
 
-		// Run targeted grep in batches of 100 files.
+		// Run targeted grep in batches of 100 files with nice -n 19 to avoid overloading the server.
 		if len(grepCandidates) > 0 {
 			batchSize := 100
 			for i := 0; i < len(grepCandidates); i += batchSize {
+				if err := ctx.Err(); err != nil {
+					return nil, fmt.Errorf("сканирование отменено")
+				}
 				end := i + batchSize
 				if end > len(grepCandidates) {
 					end = len(grepCandidates)
@@ -219,7 +243,7 @@ find "$TARGET" -xdev \( -path '*/vendor/*' -prune -o -path '*/node_modules/*' -p
 				}
 
 				grepCmd := fmt.Sprintf(
-					"grep -i -E -n -H -m 2 %s %s 2>/dev/null",
+					"nice -n 19 grep -i -E -n -H -m 2 %s %s 2>/dev/null",
 					ssh.ShellEscape(webshellRegexPattern),
 					strings.Join(escapedPaths, " "),
 				)
@@ -305,6 +329,53 @@ find "$TARGET" -xdev \( -path '*/vendor/*' -prune -o -path '*/node_modules/*' -p
 						}
 					}
 				}
+
+				// Check for abnormally long single lines (>4000 chars) in PHP scripts (common in obfuscated droppers).
+				var phpPaths []string
+				for _, p := range batch {
+					ext := strings.ToLower(path.Ext(p))
+					if ext == ".php" || ext == ".phtml" || ext == ".php5" || ext == ".php7" || ext == ".phar" {
+						phpPaths = append(phpPaths, ssh.ShellEscape(p))
+					}
+				}
+				if len(phpPaths) > 0 {
+					longLineCmd := fmt.Sprintf(
+						`awk 'length > 4000 {print FILENAME ":" FNR; nextfile}' %s 2>/dev/null`,
+						strings.Join(phpPaths, " "),
+					)
+					longOut, _ := s.execCmd(ctx, client, longLineCmd)
+					if longOut != "" {
+						for _, line := range strings.Split(longOut, "\n") {
+							parts := strings.SplitN(strings.TrimSpace(line), ":", 2)
+							if len(parts) == 2 {
+								if f, ok := candidatesMap[parts[0]]; ok {
+									if f.ThreatLevel == string(ThreatClean) {
+										f.ThreatLevel = string(ThreatSuspicious)
+									}
+									f.Reasons = appendUnique(f.Reasons, fmt.Sprintf("Аномально длинная строка (>4000 символов, строка %s)", parts[1]))
+								}
+							}
+						}
+					}
+				}
+
+				if onProgress != nil {
+					threatsSoFar := 0
+					for _, f := range scannedFiles {
+						if f.ThreatLevel != string(ThreatClean) {
+							threatsSoFar++
+						}
+					}
+					onProgress(ScanProgress{
+						Phase:        "scanning",
+						Scanned:      end,
+						Total:        len(grepCandidates),
+						ThreatsFound: threatsSoFar,
+					})
+				}
+				if end < len(grepCandidates) {
+					time.Sleep(10 * time.Millisecond)
+				}
 			}
 		}
 
@@ -315,11 +386,45 @@ find "$TARGET" -xdev \( -path '*/vendor/*' -prune -o -path '*/node_modules/*' -p
 		}
 	}
 
+	// Keep all threats in the returned list; cap clean rows at 500 so huge sites (e.g. Bitrix) don't freeze the UI.
+	const maxCleanInResult = 500
+	totalScannedCount := len(scannedFiles)
+	cleanOmitted := 0
+	if totalScannedCount > maxCleanInResult {
+		filtered := make([]ScannedFile, 0, threatCount+maxCleanInResult)
+		cleanKept := 0
+		for _, f := range scannedFiles {
+			if f.ThreatLevel != string(ThreatClean) {
+				filtered = append(filtered, f)
+			} else if cleanKept < maxCleanInResult {
+				filtered = append(filtered, f)
+				cleanKept++
+			} else {
+				cleanOmitted++
+			}
+		}
+		scannedFiles = filtered
+	}
+
+	durationMs := time.Since(start).Milliseconds()
+	_ = s.database.SaveFileSecurityHistory(ctx, &db.FileSecurityHistoryRecord{
+		ID:          uuid.New().String(),
+		ServerID:    req.ServerID,
+		ScanType:    "scan",
+		BasePath:    cleanPath,
+		Summary:     fmt.Sprintf("files=%d, threats=%d, range=%s, types=%s", totalScannedCount, threatCount, req.TimeRange, req.FileTypes),
+		ThreatCount: threatCount,
+		FilesCount:  totalScannedCount,
+		DurationMs:  durationMs,
+	})
+
 	return &ScanFilesResult{
 		Files:        scannedFiles,
-		ScannedCount: len(scannedFiles),
+		ScannedCount: totalScannedCount,
 		ThreatCount:  threatCount,
-		DurationMs:   time.Since(start).Milliseconds(),
+		Truncated:    truncated,
+		CleanOmitted: cleanOmitted,
+		DurationMs:   durationMs,
 	}, nil
 }
 
@@ -375,6 +480,7 @@ func (s *Service) SaveScannedFile(ctx context.Context, serverID, filePath, conte
 		return err
 	}
 
+	// SaveScannedFile writes modified file content back with automatic backup.
 	backupCmd := fmt.Sprintf("cp -p %s %s.bak.%d 2>/dev/null || true", ssh.ShellEscape(cleanPath), ssh.ShellEscape(cleanPath), time.Now().Unix())
 	_, _ = s.execCmd(ctx, client, backupCmd)
 
@@ -382,6 +488,198 @@ func (s *Service) SaveScannedFile(ctx context.Context, serverID, filePath, conte
 		return fmt.Errorf("ошибка сохранения файла: %w", err)
 	}
 	return nil
+}
+
+const quarantineBaseDir = "/var/tmp/.tamestack_quarantine"
+
+// QuarantineScannedFile moves a suspicious file into an isolated quarantine directory with 0000 permissions.
+func (s *Service) QuarantineScannedFile(ctx context.Context, serverID, filePath, reasons string) (*FileSecurityQuarantineItem, error) {
+	cleanPath := path.Clean(strings.TrimSpace(filePath))
+	if err := validateSafeFilePath(cleanPath); err != nil {
+		return nil, err
+	}
+
+	client, _, err := s.getSSHClient(ctx, serverID)
+	if err != nil {
+		return nil, err
+	}
+
+	id := uuid.New().String()
+	qName := fmt.Sprintf("%s_%s", id, path.Base(cleanPath))
+	qPath := path.Join(quarantineBaseDir, qName)
+
+	// Capture metadata before moving, create quarantine dir, move and strip all permissions.
+	cmd := fmt.Sprintf(
+		`SRC=%s
+DST=%s
+QDIR=%s
+if [ ! -f "$SRC" ]; then
+  echo "FILE_NOT_FOUND"
+  exit 2
+fi
+META=$(stat -c '%%a\t%%U:%%G\t%%s' "$SRC" 2>/dev/null || echo "644\troot:root\t0")
+mkdir -p "$QDIR" && chmod 700 "$QDIR" && mv "$SRC" "$DST" && chmod 000 "$DST"
+echo "$META"`,
+		ssh.ShellEscape(cleanPath), ssh.ShellEscape(qPath), ssh.ShellEscape(quarantineBaseDir),
+	)
+
+	out, err := s.execCmd(ctx, client, cmd)
+	if err != nil {
+		if strings.Contains(out, "FILE_NOT_FOUND") {
+			return nil, fmt.Errorf("файл не найден на сервере")
+		}
+		return nil, fmt.Errorf("не удалось переместить файл в карантин: %w", err)
+	}
+
+	perm, owner := "644", "root:root"
+	var sizeBytes int64
+	lines := strings.Split(strings.TrimSpace(out), "\n")
+	if len(lines) > 0 {
+		parts := strings.Split(strings.TrimSpace(lines[len(lines)-1]), "\t")
+		if len(parts) >= 3 {
+			perm = parts[0]
+			owner = parts[1]
+			sizeBytes, _ = strconv.ParseInt(parts[2], 10, 64)
+		}
+	}
+
+	rec := &db.FileSecurityQuarantineRecord{
+		ID:             id,
+		ServerID:       serverID,
+		OriginalPath:   cleanPath,
+		QuarantinePath: qPath,
+		Permissions:    perm,
+		Owner:          owner,
+		SizeBytes:      sizeBytes,
+		Reasons:        strings.TrimSpace(reasons),
+		CreatedAt:      time.Now(),
+	}
+	if err := s.database.SaveFileSecurityQuarantine(ctx, rec); err != nil {
+		return nil, err
+	}
+
+	return &FileSecurityQuarantineItem{
+		ID:             rec.ID,
+		ServerID:       rec.ServerID,
+		OriginalPath:   rec.OriginalPath,
+		QuarantinePath: rec.QuarantinePath,
+		Permissions:    rec.Permissions,
+		Owner:          rec.Owner,
+		SizeBytes:      rec.SizeBytes,
+		FormattedSize:  formatByteSize(rec.SizeBytes),
+		Reasons:        rec.Reasons,
+		CreatedAt:      rec.CreatedAt.Format("2006-01-02 15:04"),
+	}, nil
+}
+
+// ListQuarantinedFiles returns all quarantined files for a server.
+func (s *Service) ListQuarantinedFiles(ctx context.Context, serverID string) ([]FileSecurityQuarantineItem, error) {
+	records, err := s.database.ListFileSecurityQuarantine(ctx, serverID)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]FileSecurityQuarantineItem, 0, len(records))
+	for _, r := range records {
+		out = append(out, FileSecurityQuarantineItem{
+			ID:             r.ID,
+			ServerID:       r.ServerID,
+			OriginalPath:   r.OriginalPath,
+			QuarantinePath: r.QuarantinePath,
+			Permissions:    r.Permissions,
+			Owner:          r.Owner,
+			SizeBytes:      r.SizeBytes,
+			FormattedSize:  formatByteSize(r.SizeBytes),
+			Reasons:        r.Reasons,
+			CreatedAt:      r.CreatedAt.Format("2006-01-02 15:04"),
+		})
+	}
+	return out, nil
+}
+
+// RestoreQuarantinedFile restores a quarantined file back to its original path and permissions.
+func (s *Service) RestoreQuarantinedFile(ctx context.Context, id string) error {
+	rec, err := s.database.GetFileSecurityQuarantine(ctx, id)
+	if err != nil {
+		return err
+	}
+	if rec == nil {
+		return fmt.Errorf("запись карантина не найдена")
+	}
+
+	client, _, err := s.getSSHClient(ctx, rec.ServerID)
+	if err != nil {
+		return err
+	}
+
+	perm := rec.Permissions
+	if perm == "" {
+		perm = "644"
+	}
+	origDir := path.Dir(rec.OriginalPath)
+	cmd := fmt.Sprintf(
+		`mkdir -p %s && mv %s %s && chmod %s %s`,
+		ssh.ShellEscape(origDir),
+		ssh.ShellEscape(rec.QuarantinePath),
+		ssh.ShellEscape(rec.OriginalPath),
+		ssh.ShellEscape(perm),
+		ssh.ShellEscape(rec.OriginalPath),
+	)
+	if _, err := s.execCmd(ctx, client, cmd); err != nil {
+		return fmt.Errorf("не удалось восстановить файл из карантина: %w", err)
+	}
+
+	return s.database.DeleteFileSecurityQuarantine(ctx, id)
+}
+
+// DeleteQuarantinedFile permanently deletes a quarantined file from the server and DB.
+func (s *Service) DeleteQuarantinedFile(ctx context.Context, id string) error {
+	rec, err := s.database.GetFileSecurityQuarantine(ctx, id)
+	if err != nil {
+		return err
+	}
+	if rec == nil {
+		return fmt.Errorf("запись карантина не найдена")
+	}
+
+	client, _, err := s.getSSHClient(ctx, rec.ServerID)
+	if err != nil {
+		return err
+	}
+
+	cmd := fmt.Sprintf("rm -f %s", ssh.ShellEscape(rec.QuarantinePath))
+	if _, err := s.execCmd(ctx, client, cmd); err != nil {
+		return fmt.Errorf("не удалось удалить файл из карантина: %w", err)
+	}
+
+	return s.database.DeleteFileSecurityQuarantine(ctx, id)
+}
+
+// ListFileSecurityHistory returns recent scan and snapshot comparison history entries.
+func (s *Service) ListFileSecurityHistory(ctx context.Context, serverID string) ([]FileSecurityHistoryItem, error) {
+	records, err := s.database.ListFileSecurityHistory(ctx, serverID, 30)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]FileSecurityHistoryItem, 0, len(records))
+	for _, r := range records {
+		out = append(out, FileSecurityHistoryItem{
+			ID:          r.ID,
+			ServerID:    r.ServerID,
+			ScanType:    r.ScanType,
+			BasePath:    r.BasePath,
+			Summary:     r.Summary,
+			ThreatCount: r.ThreatCount,
+			FilesCount:  r.FilesCount,
+			DurationMs:  r.DurationMs,
+			CreatedAt:   r.CreatedAt.Format("2006-01-02 15:04"),
+		})
+	}
+	return out, nil
+}
+
+// DeleteFileSecurityHistory deletes a history entry by ID.
+func (s *Service) DeleteFileSecurityHistory(ctx context.Context, id string) error {
+	return s.database.DeleteFileSecurityHistory(ctx, id)
 }
 
 func (s *Service) ListFileExclusions(ctx context.Context, serverID string) ([]FileSecurityExclusion, error) {
@@ -904,50 +1202,28 @@ fi
 			}
 		}
 
-		if len(grepPaths) > 0 && len(grepPaths) <= 200 {
-			escapedPaths := make([]string, len(grepPaths))
-			for idx, p := range grepPaths {
-				escapedPaths[idx] = ssh.ShellEscape(p)
-			}
-			grepCmd := fmt.Sprintf(
-				"grep -i -E -n -H -m 2 %s %s 2>/dev/null",
-				ssh.ShellEscape(webshellRegexPattern),
-				strings.Join(escapedPaths, " "),
-			)
-			grepOut, _ := s.execCmd(ctx, client, grepCmd)
-			if grepOut != "" {
-				gScanner := bufio.NewScanner(strings.NewReader(grepOut))
-				for gScanner.Scan() {
-					parts := strings.SplitN(gScanner.Text(), ":", 3)
-					if len(parts) >= 3 {
-						matchedPath := parts[0]
-						lineNum := parts[1]
-						snippet := strings.TrimSpace(parts[2])
-						if len(snippet) > 160 {
-							snippet = snippet[:160] + "..."
-						}
-						if f, ok := pathMap[matchedPath]; ok {
-							f.ThreatLevel = string(ThreatMalicious)
-							f.Reasons = appendUnique(f.Reasons, fmt.Sprintf("Обнаружена вредоносная сигнатура (строка %s)", lineNum))
-							if f.Snippet == "" {
-								f.Snippet = snippet
-							}
-						}
-					}
+		if len(grepPaths) > 0 {
+			const batchSize = 100
+			for i := 0; i < len(grepPaths); i += batchSize {
+				end := i + batchSize
+				if end > len(grepPaths) {
+					end = len(grepPaths)
 				}
-			}
-
-			for _, cs := range activeCustomSignatures {
-				csGrepCmd := fmt.Sprintf(
+				batch := grepPaths[i:end]
+				escapedPaths := make([]string, len(batch))
+				for idx, p := range batch {
+					escapedPaths[idx] = ssh.ShellEscape(p)
+				}
+				grepCmd := fmt.Sprintf(
 					"grep -i -E -n -H -m 2 %s %s 2>/dev/null",
-					ssh.ShellEscape(cs.Pattern),
+					ssh.ShellEscape(webshellRegexPattern),
 					strings.Join(escapedPaths, " "),
 				)
-				csOut, _ := s.execCmd(ctx, client, csGrepCmd)
-				if csOut != "" {
-					csScanner := bufio.NewScanner(strings.NewReader(csOut))
-					for csScanner.Scan() {
-						parts := strings.SplitN(csScanner.Text(), ":", 3)
+				grepOut, _ := s.execCmd(ctx, client, grepCmd)
+				if grepOut != "" {
+					gScanner := bufio.NewScanner(strings.NewReader(grepOut))
+					for gScanner.Scan() {
+						parts := strings.SplitN(gScanner.Text(), ":", 3)
 						if len(parts) >= 3 {
 							matchedPath := parts[0]
 							lineNum := parts[1]
@@ -956,14 +1232,44 @@ fi
 								snippet = snippet[:160] + "..."
 							}
 							if f, ok := pathMap[matchedPath]; ok {
-								if cs.ThreatLevel == string(ThreatMalicious) {
-									f.ThreatLevel = string(ThreatMalicious)
-								} else if f.ThreatLevel != string(ThreatMalicious) {
-									f.ThreatLevel = string(ThreatSuspicious)
-								}
-								f.Reasons = appendUnique(f.Reasons, fmt.Sprintf("Сигнатура \"%s\" (строка %s)", cs.Name, lineNum))
+								f.ThreatLevel = string(ThreatMalicious)
+								f.Reasons = appendUnique(f.Reasons, fmt.Sprintf("Обнаружена вредоносная сигнатура (строка %s)", lineNum))
 								if f.Snippet == "" {
 									f.Snippet = snippet
+								}
+							}
+						}
+					}
+				}
+
+				for _, cs := range activeCustomSignatures {
+					csGrepCmd := fmt.Sprintf(
+						"grep -i -E -n -H -m 2 %s %s 2>/dev/null",
+						ssh.ShellEscape(cs.Pattern),
+						strings.Join(escapedPaths, " "),
+					)
+					csOut, _ := s.execCmd(ctx, client, csGrepCmd)
+					if csOut != "" {
+						csScanner := bufio.NewScanner(strings.NewReader(csOut))
+						for csScanner.Scan() {
+							parts := strings.SplitN(csScanner.Text(), ":", 3)
+							if len(parts) >= 3 {
+								matchedPath := parts[0]
+								lineNum := parts[1]
+								snippet := strings.TrimSpace(parts[2])
+								if len(snippet) > 160 {
+									snippet = snippet[:160] + "..."
+								}
+								if f, ok := pathMap[matchedPath]; ok {
+									if cs.ThreatLevel == string(ThreatMalicious) {
+										f.ThreatLevel = string(ThreatMalicious)
+									} else if f.ThreatLevel != string(ThreatMalicious) {
+										f.ThreatLevel = string(ThreatSuspicious)
+									}
+									f.Reasons = appendUnique(f.Reasons, fmt.Sprintf("Сигнатура \"%s\" (строка %s)", cs.Name, lineNum))
+									if f.Snippet == "" {
+										f.Snippet = snippet
+									}
 								}
 							}
 						}
@@ -972,6 +1278,29 @@ fi
 			}
 		}
 	}
+
+	durationMs := time.Since(start).Milliseconds()
+	diffThreats := 0
+	for _, f := range addedFiles {
+		if f.ThreatLevel != string(ThreatClean) {
+			diffThreats++
+		}
+	}
+	for _, f := range modifiedFiles {
+		if f.ThreatLevel != string(ThreatClean) {
+			diffThreats++
+		}
+	}
+	_ = s.database.SaveFileSecurityHistory(ctx, &db.FileSecurityHistoryRecord{
+		ID:          uuid.New().String(),
+		ServerID:    snapshot.ServerID,
+		ScanType:    "snapshot_diff",
+		BasePath:    snapshot.BasePath,
+		Summary:     fmt.Sprintf("snapshot=%s, +%d, ~%d, -%d, threats=%d", snapshot.Name, len(addedFiles), len(modifiedFiles), len(deletedFiles), diffThreats),
+		ThreatCount: diffThreats,
+		FilesCount:  len(addedFiles) + len(modifiedFiles) + len(deletedFiles),
+		DurationMs:  durationMs,
+	})
 
 	return &SnapshotDiffResult{
 		SnapshotID:    snapshot.ID,
@@ -983,7 +1312,7 @@ fi
 		TotalAdded:    len(addedFiles),
 		TotalModified: len(modifiedFiles),
 		TotalDeleted:  len(deletedFiles),
-		DurationMs:    time.Since(start).Milliseconds(),
+		DurationMs:    durationMs,
 	}, nil
 }
 

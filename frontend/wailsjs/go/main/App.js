@@ -182,6 +182,10 @@ export function BanIP(arg1) {
   return window['go']['main']['App']['BanIP'](arg1);
 }
 
+export function CancelSecurityScan() {
+  return window['go']['main']['App']['CancelSecurityScan']();
+}
+
 export function CancelTask(arg1) {
   return window['go']['main']['App']['CancelTask'](arg1);
 }
@@ -350,6 +354,10 @@ export function DeleteFileExclusion(arg1) {
   return window['go']['main']['App']['DeleteFileExclusion'](arg1);
 }
 
+export function DeleteFileSecurityHistory(arg1) {
+  return window['go']['main']['App']['DeleteFileSecurityHistory'](arg1);
+}
+
 export function DeleteFileSecuritySignature(arg1) {
   return window['go']['main']['App']['DeleteFileSecuritySignature'](arg1);
 }
@@ -372,6 +380,10 @@ export function DeleteMailbox(arg1, arg2) {
 
 export function DeletePHPPool(arg1, arg2, arg3) {
   return window['go']['main']['App']['DeletePHPPool'](arg1, arg2, arg3);
+}
+
+export function DeleteQuarantinedFile(arg1) {
+  return window['go']['main']['App']['DeleteQuarantinedFile'](arg1);
 }
 
 export function DeleteRemoteEntry(arg1) {
@@ -718,6 +730,10 @@ export function ListFileExclusions(arg1) {
   return window['go']['main']['App']['ListFileExclusions'](arg1);
 }
 
+export function ListFileSecurityHistory(arg1) {
+  return window['go']['main']['App']['ListFileSecurityHistory'](arg1);
+}
+
 export function ListFileSecuritySignatures(arg1) {
   return window['go']['main']['App']['ListFileSecuritySignatures'](arg1);
 }
@@ -740,6 +756,10 @@ export function ListPHPPools(arg1, arg2) {
 
 export function ListPackageHistory(arg1) {
   return window['go']['main']['App']['ListPackageHistory'](arg1);
+}
+
+export function ListQuarantinedFiles(arg1) {
+  return window['go']['main']['App']['ListQuarantinedFiles'](arg1);
 }
 
 export function ListSSLCertificates(arg1) {
@@ -862,6 +882,10 @@ export function ProvisioningSaveBlueprint(arg1, arg2, arg3) {
   return window['go']['main']['App']['ProvisioningSaveBlueprint'](arg1, arg2, arg3);
 }
 
+export function QuarantineSecurityFile(arg1, arg2, arg3) {
+  return window['go']['main']['App']['QuarantineSecurityFile'](arg1, arg2, arg3);
+}
+
 export function QuarantineSiteFile(arg1, arg2) {
   return window['go']['main']['App']['QuarantineSiteFile'](arg1, arg2);
 }
@@ -920,6 +944,10 @@ export function RestoreDatabase(arg1) {
 
 export function RestorePHPIniBackup(arg1, arg2, arg3, arg4) {
   return window['go']['main']['App']['RestorePHPIniBackup'](arg1, arg2, arg3, arg4);
+}
+
+export function RestoreQuarantinedFile(arg1) {
+  return window['go']['main']['App']['RestoreQuarantinedFile'](arg1);
 }
 
 export function RollbackSiteConfigFile(arg1) {
