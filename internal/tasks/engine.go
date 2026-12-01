@@ -23,6 +23,7 @@ const (
 	StatusCompleted        TaskStatus = "completed"
 	StatusFailed           TaskStatus = "failed"
 	StatusCancelled        TaskStatus = "cancelled"
+	StatusPaused           TaskStatus = "paused"
 	StatusRequiresApproval TaskStatus = "requires_approval"
 )
 
@@ -33,6 +34,14 @@ type TaskLogger interface {
 	Warn(msg string)
 	Error(msg string)
 	SetStep(step string, progress int)
+	WaitIfPaused(ctx context.Context) error
+}
+
+type taskControl struct {
+	mu       sync.Mutex
+	paused   bool
+	resumeCh chan struct{}
+	cancel   context.CancelFunc
 }
 
 // TaskHandler represents the execution logic for a specific operation.
@@ -46,18 +55,20 @@ type EngineStore interface {
 
 // Engine is the central asynchronous job orchestrator.
 type Engine struct {
-	mu          sync.Mutex
-	database    EngineStore
-	appCtx      context.Context
-	handlers    map[string]TaskHandler
-	cancelFuncs map[string]context.CancelFunc
-	taskQueue   chan *db.TaskRecord
-	serverModes map[string]string
-	workerCount int
-	isStarted   bool
-	isStopped   bool
-	sendMu      sync.RWMutex
-	wg          sync.WaitGroup
+	mu           sync.Mutex
+	database     EngineStore
+	appCtx       context.Context
+	handlers     map[string]TaskHandler
+	cancelFuncs  map[string]context.CancelFunc
+	controls     map[string]*taskControl
+	cancelledIDs map[string]bool
+	taskQueue    chan *db.TaskRecord
+	serverModes  map[string]string
+	workerCount  int
+	isStarted    bool
+	isStopped    bool
+	sendMu       sync.RWMutex
+	wg           sync.WaitGroup
 }
 
 // NewEngine initializes the task engine.
@@ -66,12 +77,14 @@ func NewEngine(database EngineStore, workerCount int) *Engine {
 		workerCount = 4
 	}
 	return &Engine{
-		database:    database,
-		handlers:    make(map[string]TaskHandler),
-		cancelFuncs: make(map[string]context.CancelFunc),
-		taskQueue:   make(chan *db.TaskRecord, 200),
-		serverModes: make(map[string]string),
-		workerCount: workerCount,
+		database:     database,
+		handlers:     make(map[string]TaskHandler),
+		cancelFuncs:  make(map[string]context.CancelFunc),
+		controls:     make(map[string]*taskControl),
+		cancelledIDs: make(map[string]bool),
+		taskQueue:    make(chan *db.TaskRecord, 200),
+		serverModes:  make(map[string]string),
+		workerCount:  workerCount,
 	}
 }
 
@@ -89,7 +102,8 @@ func (e *Engine) RegisterHandler(operationType string, handler TaskHandler) {
 	e.handlers[operationType] = handler
 }
 
-// Start spawns the background worker pool.
+// Start spawns the background worker pool after recovering any stale active tasks
+// left behind by an unexpected previous shutdown.
 func (e *Engine) Start() {
 	e.mu.Lock()
 	if e.isStarted {
@@ -100,9 +114,30 @@ func (e *Engine) Start() {
 	e.isStopped = false
 	e.mu.Unlock()
 
+	e.recoverStaleTasks()
+
 	for i := 0; i < e.workerCount; i++ {
 		e.wg.Add(1)
 		go e.workerLoop(i)
+	}
+}
+
+func (e *Engine) recoverStaleTasks() {
+	if e.database == nil {
+		return
+	}
+	list, err := e.database.ListTasks(context.Background(), 200)
+	if err != nil {
+		return
+	}
+	now := time.Now()
+	for _, t := range list {
+		if t.Status == string(StatusRunning) || t.Status == string(StatusPaused) || t.Status == string(StatusPending) {
+			t.Status = string(StatusFailed)
+			t.ErrorMessage = "Прервано при перезапуске приложения"
+			t.CompletedAt = &now
+			_ = e.database.SaveTask(context.Background(), t)
+		}
 	}
 }
 
@@ -126,6 +161,17 @@ func (e *Engine) Stop(ctx context.Context) error {
 	for _, cancel := range cancels {
 		cancel()
 	}
+	e.mu.Lock()
+	for _, ctrl := range e.controls {
+		ctrl.mu.Lock()
+		ctrl.paused = false
+		if ctrl.resumeCh != nil {
+			close(ctrl.resumeCh)
+			ctrl.resumeCh = nil
+		}
+		ctrl.mu.Unlock()
+	}
+	e.mu.Unlock()
 	e.sendMu.Lock()
 	close(e.taskQueue)
 	e.sendMu.Unlock()
@@ -176,7 +222,8 @@ func (e *Engine) GetServerMode(serverID string) string {
 // IsReadOnlyOperation reports whether the given operation only inspects and does not modify the server.
 func IsReadOnlyOperation(operationType string) bool {
 	switch operationType {
-	case "system_diag", "server_diagnostics", "inventory_snapshot", "site_audit", "site_file_capture":
+	case "system_diag", "server_diagnostics", "inventory_snapshot", "site_audit", "site_file_capture",
+		"security_file_scan", "security_snapshot_create", "security_snapshot_diff":
 		return true
 	default:
 		return false
@@ -369,14 +416,123 @@ func (e *Engine) Reject(taskID string) error {
 	return nil
 }
 
-// Cancel terminates a running task using its cancellation context.
+func (e *Engine) getOrCreateControl(taskID string) *taskControl {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	ctrl, ok := e.controls[taskID]
+	if !ok {
+		ctrl = &taskControl{}
+		e.controls[taskID] = ctrl
+	}
+	return ctrl
+}
+
+// Pause suspends a running or pending task at its next batch checkpoint.
+func (e *Engine) Pause(taskID string) error {
+	task, err := e.database.GetTask(context.Background(), taskID)
+	if err != nil {
+		return fmt.Errorf("failed to get task: %w", err)
+	}
+	if task == nil {
+		return fmt.Errorf("task %s not found", taskID)
+	}
+	if task.Status != string(StatusRunning) && task.Status != string(StatusPending) {
+		return fmt.Errorf("задача не может быть приостановлена в статусе %s", task.Status)
+	}
+
+	ctrl := e.getOrCreateControl(taskID)
+	ctrl.mu.Lock()
+	if !ctrl.paused {
+		ctrl.paused = true
+		if ctrl.resumeCh == nil {
+			ctrl.resumeCh = make(chan struct{})
+		}
+	}
+	ctrl.mu.Unlock()
+
+	task.Status = string(StatusPaused)
+	if err := e.database.SaveTask(context.Background(), task); err != nil {
+		return err
+	}
+	e.emitEvent("task:paused", task)
+	return nil
+}
+
+// Resume wakes up a paused task and restores its running/pending status.
+func (e *Engine) Resume(taskID string) error {
+	task, err := e.database.GetTask(context.Background(), taskID)
+	if err != nil {
+		return fmt.Errorf("failed to get task: %w", err)
+	}
+	if task == nil {
+		return fmt.Errorf("task %s not found", taskID)
+	}
+	if task.Status != string(StatusPaused) {
+		return fmt.Errorf("задача не находится на паузе")
+	}
+
+	ctrl := e.getOrCreateControl(taskID)
+	ctrl.mu.Lock()
+	ctrl.paused = false
+	if ctrl.resumeCh != nil {
+		close(ctrl.resumeCh)
+		ctrl.resumeCh = nil
+	}
+	hasActiveWorker := ctrl.cancel != nil
+	ctrl.mu.Unlock()
+
+	if hasActiveWorker {
+		task.Status = string(StatusRunning)
+	} else {
+		task.Status = string(StatusPending)
+	}
+	if err := e.database.SaveTask(context.Background(), task); err != nil {
+		return err
+	}
+	e.emitEvent("task:resumed", task)
+	return nil
+}
+
+// Cancel terminates a running, paused, or pending task.
 func (e *Engine) Cancel(taskID string) error {
 	e.mu.Lock()
-	cancel, exists := e.cancelFuncs[taskID]
+	e.cancelledIDs[taskID] = true
+	cancel := e.cancelFuncs[taskID]
+	ctrl := e.controls[taskID]
 	e.mu.Unlock()
 
-	if exists && cancel != nil {
+	if ctrl != nil {
+		ctrl.mu.Lock()
+		ctrl.paused = false
+		if ctrl.resumeCh != nil {
+			close(ctrl.resumeCh)
+			ctrl.resumeCh = nil
+		}
+		ctrl.mu.Unlock()
+	}
+
+	if cancel != nil {
 		cancel()
+		return nil
+	}
+
+	// Task is still pending/paused in the queue; mark it cancelled immediately.
+	task, err := e.database.GetTask(context.Background(), taskID)
+	if err != nil {
+		return fmt.Errorf("failed to get task: %w", err)
+	}
+	if task == nil {
+		return fmt.Errorf("task %s not found", taskID)
+	}
+	if task.Status == string(StatusPending) || task.Status == string(StatusPaused) {
+		now := time.Now()
+		task.Status = string(StatusCancelled)
+		task.ErrorMessage = "Operation cancelled by user."
+		task.CompletedAt = &now
+		if err := e.database.SaveTask(context.Background(), task); err != nil {
+			return err
+		}
+		e.emitEvent("task:finished", task)
 		return nil
 	}
 	return fmt.Errorf("task %s is not actively running", taskID)
@@ -431,7 +587,14 @@ func (e *Engine) workerLoop(workerID int) {
 	for task := range e.taskQueue {
 		e.mu.Lock()
 		stopping := e.isStopped
+		preCancelled := e.cancelledIDs[task.ID]
+		if preCancelled {
+			delete(e.cancelledIDs, task.ID)
+		}
 		e.mu.Unlock()
+		if preCancelled {
+			continue
+		}
 		if stopping {
 			e.discardUnstartedTask(task, "TameStack is shutting down; the task was not started")
 			continue
@@ -468,8 +631,14 @@ func (e *Engine) executeTask(task *db.TaskRecord) {
 	if parent == nil {
 		parent = context.Background()
 	}
-	ctx, cancel := context.WithCancel(parent)
+	ctx, cancel := context.WithTimeout(parent, 60*time.Minute)
 	defer cancel()
+
+	ctrl := e.getOrCreateControl(task.ID)
+	ctrl.mu.Lock()
+	ctrl.cancel = cancel
+	ctrl.mu.Unlock()
+
 	e.mu.Lock()
 	e.cancelFuncs[task.ID] = cancel
 	handler := e.handlers[task.OperationType]
@@ -478,19 +647,32 @@ func (e *Engine) executeTask(task *db.TaskRecord) {
 	defer func() {
 		e.mu.Lock()
 		delete(e.cancelFuncs, task.ID)
+		delete(e.controls, task.ID)
+		delete(e.cancelledIDs, task.ID)
 		e.mu.Unlock()
 	}()
+
+	logger := &taskLoggerImpl{
+		engine: e,
+		task:   task,
+		ctrl:   ctrl,
+	}
+
+	if err := logger.WaitIfPaused(ctx); err != nil {
+		now := time.Now()
+		task.Status = string(StatusCancelled)
+		task.ErrorMessage = "Operation cancelled by user."
+		task.CompletedAt = &now
+		_ = e.database.SaveTask(context.Background(), task)
+		e.emitEvent("task:finished", task)
+		return
+	}
 
 	now := time.Now()
 	task.Status = string(StatusRunning)
 	task.StartedAt = &now
 	_ = e.database.SaveTask(ctx, task)
 	e.emitEvent("task:started", task)
-
-	logger := &taskLoggerImpl{
-		engine: e,
-		task:   task,
-	}
 
 	logger.Info(fmt.Sprintf("Task [%s] started: %s", task.OperationType, task.Title))
 
@@ -532,6 +714,32 @@ func (e *Engine) emitEvent(eventName string, data interface{}) {
 type taskLoggerImpl struct {
 	engine *Engine
 	task   *db.TaskRecord
+	ctrl   *taskControl
+}
+
+func (l *taskLoggerImpl) WaitIfPaused(ctx context.Context) error {
+	if l.ctrl == nil {
+		return ctx.Err()
+	}
+	for {
+		l.ctrl.mu.Lock()
+		if !l.ctrl.paused {
+			l.ctrl.mu.Unlock()
+			return ctx.Err()
+		}
+		ch := l.ctrl.resumeCh
+		l.ctrl.mu.Unlock()
+
+		if ch == nil {
+			return ctx.Err()
+		}
+		select {
+		case <-ch:
+			// Loop to re-check paused flag in case it was re-paused immediately.
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
 }
 
 func (l *taskLoggerImpl) log(level string, message string) {

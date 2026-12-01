@@ -32,6 +32,7 @@ import { GlobalAICopilot } from './components/ai/GlobalAICopilot';
 import { UnlockVaultModal } from './components/UnlockVaultModal';
 import { LockScreen } from './components/LockScreen';
 import { DbUnlockScreen } from './components/DbUnlockScreen';
+import { BackgroundTasksDrawer } from './components/tasks/BackgroundTasksDrawer';
 import { ActiveTasksBanner } from './components/ActiveTasksBanner';
 import { NavigationTab, ServerRecord, TaskRecord } from './types';
 import { ServerProvider, useServer } from './context/ServerContext';
@@ -91,6 +92,7 @@ export const App: React.FC = () => {
   const [aiInitialContext, setAiInitialContext] = useState<{ serverId?: string; prompt?: string } | null>(null);
   const [isCommandPaletteOpen, setIsCommandPaletteOpen] = useState(false);
   const [isAICopilotOpen, setIsAICopilotOpen] = useState(false);
+  const [isTasksDrawerOpen, setIsTasksDrawerOpen] = useState(false);
   const [navOpen, setNavOpen] = useState(false);
 
   // Global hotkeys listener (Ctrl+K, etc.)
@@ -171,7 +173,9 @@ export const App: React.FC = () => {
     return () => mq.removeEventListener('change', onChange);
   }, []);
 
-  const runningTasksCount = tasks.filter((t) => t.status === 'running').length;
+  const runningTasksCount = tasks.filter(
+    (t) => t.status === 'running' || t.status === 'paused' || t.status === 'pending'
+  ).length;
   const onlineCount = servers.filter((s) => s.status === 'online').length;
 
   const renderActiveView = () => {
@@ -416,7 +420,7 @@ export const App: React.FC = () => {
             currentTab={currentTab}
             onOpenAddServer={handleOpenAddServer}
             onRefresh={fetchData}
-            onOpenTasks={() => setCurrentTab('tasks')}
+            onOpenTasks={() => setIsTasksDrawerOpen((prev) => !prev)}
             runningTasksCount={runningTasksCount}
             isRefreshing={isRefreshing}
             onOpenCommandPalette={() => setIsCommandPaletteOpen(true)}
@@ -433,6 +437,15 @@ export const App: React.FC = () => {
           <TopProgressBar
             isRefreshing={isRefreshing}
             runningTasksCount={runningTasksCount}
+          />
+
+          <BackgroundTasksDrawer
+            isOpen={isTasksDrawerOpen}
+            onClose={() => setIsTasksDrawerOpen(false)}
+            tasks={tasks}
+            servers={servers}
+            onOpenTask={setSelectedTask}
+            onOpenAllTasks={() => setCurrentTab('tasks')}
           />
 
           {dbSealError && (

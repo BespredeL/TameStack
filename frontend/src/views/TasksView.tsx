@@ -4,6 +4,8 @@ import {
   Ban,
   Terminal,
   RefreshCw,
+  Pause,
+  Play,
 } from 'lucide-react';
 import {
   Button,
@@ -21,7 +23,7 @@ import {
   TableEmpty,
 } from '../components/ui';
 import { TaskRecord, ServerRecord } from '../types';
-import { CancelTask } from '../../wailsjs/go/main/App';
+import { CancelTask, PauseTask, ResumeTask } from '../../wailsjs/go/main/App';
 import { useTranslation } from '../i18n/LanguageContext';
 import { useConfirm } from '../context/ConfirmContext';
 import { usePrivacy } from '../context/PrivacyContext';
@@ -45,7 +47,7 @@ export const TasksView: React.FC<TasksViewProps> = ({
   const { t } = useTranslation();
   const confirm = useConfirm();
   const { maskServerName, maskText } = usePrivacy();
-  const [filter, setFilter] = useState<'all' | 'running' | 'completed' | 'failed' | 'cancelled'>('all');
+  const [filter, setFilter] = useState<'all' | 'running' | 'paused' | 'completed' | 'failed' | 'cancelled'>('all');
   const [search, setSearch] = useState('');
 
   const serverNameMap = new Map(servers.map((s) => [s.id, s.name]));
@@ -65,10 +67,29 @@ export const TasksView: React.FC<TasksViewProps> = ({
     switch (status) {
       case 'completed': return t('tasks.completed');
       case 'running': return t('tasks.running');
+      case 'paused': return t('tasks.paused');
       case 'failed': return t('tasks.failed');
       case 'cancelled': return t('tasks.cancelled');
       case 'pending': return t('tasks.pending');
       default: return status;
+    }
+  };
+
+  const handlePause = async (e: React.MouseEvent, taskID: string) => {
+    e.stopPropagation();
+    try {
+      await PauseTask(taskID);
+    } catch (err) {
+      console.error(err);
+    }
+  };
+
+  const handleResume = async (e: React.MouseEvent, taskID: string) => {
+    e.stopPropagation();
+    try {
+      await ResumeTask(taskID);
+    } catch (err) {
+      console.error(err);
     }
   };
 
@@ -100,6 +121,7 @@ export const TasksView: React.FC<TasksViewProps> = ({
             tabs={[
               { id: 'all', label: t('tasks.all') },
               { id: 'running', label: t('tasks.running') },
+              { id: 'paused', label: t('tasks.paused') },
               { id: 'completed', label: t('tasks.completed') },
               { id: 'failed', label: t('tasks.failed') },
               { id: 'cancelled', label: t('tasks.cancelled') },
@@ -156,6 +178,8 @@ export const TasksView: React.FC<TasksViewProps> = ({
                     ? 'success'
                     : tRec.status === 'running'
                     ? 'indigo'
+                    : tRec.status === 'paused'
+                    ? 'warning'
                     : tRec.status === 'failed'
                     ? 'danger'
                     : 'neutral';
@@ -221,7 +245,27 @@ export const TasksView: React.FC<TasksViewProps> = ({
                           aria-label={t('tasks.inspectLogs')}
                           icon={<Terminal className="w-4 h-4" />}
                         />
-                        {tRec.status === 'running' && (
+                        {(tRec.status === 'running' || tRec.status === 'pending') && (
+                          <Button
+                            variant="secondary"
+                            size="icon-sm"
+                            onClick={(e) => handlePause(e, tRec.id)}
+                            title={t('tasks.pauseBtn')}
+                            aria-label={t('tasks.pauseBtn')}
+                            icon={<Pause className="w-4 h-4 text-amber-400" />}
+                          />
+                        )}
+                        {tRec.status === 'paused' && (
+                          <Button
+                            variant="secondary"
+                            size="icon-sm"
+                            onClick={(e) => handleResume(e, tRec.id)}
+                            title={t('tasks.resumeBtn')}
+                            aria-label={t('tasks.resumeBtn')}
+                            icon={<Play className="w-4 h-4 text-emerald-400" />}
+                          />
+                        )}
+                        {(tRec.status === 'running' || tRec.status === 'paused' || tRec.status === 'pending') && (
                           <Button
                             variant="danger"
                             size="icon-sm"

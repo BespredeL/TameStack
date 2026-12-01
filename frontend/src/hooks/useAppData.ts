@@ -69,6 +69,18 @@ export const useAppData = () => {
       );
     });
 
+    const unPaused = EventsOn('task:paused', (pausedTask: TaskRecord) => {
+      setTasks((prev) =>
+        prev.map((t) => (t.id === pausedTask.id ? pausedTask : t))
+      );
+    });
+
+    const unResumed = EventsOn('task:resumed', (resumedTask: TaskRecord) => {
+      setTasks((prev) =>
+        prev.map((t) => (t.id === resumedTask.id ? resumedTask : t))
+      );
+    });
+
     const unProgress = EventsOn('task:progress', (data: TaskProgressPayload) => {
       setTasks((prev) =>
         prev.map((t) =>
@@ -91,6 +103,12 @@ export const useAppData = () => {
 
       if (typeof unStarted === 'function') unStarted();
       else EventsOff('task:started');
+
+      if (typeof unPaused === 'function') unPaused();
+      else EventsOff('task:paused');
+
+      if (typeof unResumed === 'function') unResumed();
+      else EventsOff('task:resumed');
 
       if (typeof unProgress === 'function') unProgress();
       else EventsOff('task:progress');

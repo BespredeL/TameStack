@@ -328,6 +328,8 @@ export function GetSystemUnitLogs(arg1:string,arg2:string,arg3:number):Promise<s
 
 export function GetTailLog(arg1:string,arg2:string,arg3:number):Promise<logs.LogTailResult>;
 
+export function GetTask(arg1:string):Promise<db.TaskRecord>;
+
 export function GetTaskLogs(arg1:string):Promise<Array<db.TaskLogRecord>>;
 
 export function GetUserAuthorizedKeys(arg1:string,arg2:string):Promise<Array<users.AuthorizedKeyItem>>;
@@ -438,6 +440,8 @@ export function LockVault():Promise<void>;
 
 export function OpenDataDirectory():Promise<void>;
 
+export function PauseTask(arg1:string):Promise<void>;
+
 export function PlanCertbotInstall(arg1:string):Promise<ssl.CertbotInstallPlan>;
 
 export function PlanDatabaseInstall(arg1:string,arg2:string,arg3:string):Promise<database.DBInstallPlan>;
@@ -508,6 +512,8 @@ export function RestorePHPIniBackup(arg1:string,arg2:string,arg3:string,arg4:str
 
 export function RestoreQuarantinedFile(arg1:string):Promise<void>;
 
+export function ResumeTask(arg1:string):Promise<void>;
+
 export function RollbackSiteConfigFile(arg1:string):Promise<void>;
 
 export function RunArtisan(arg1:string,arg2:string,arg3:boolean):Promise<apps.ArtisanCommandResult>;
@@ -567,6 +573,12 @@ export function SimulateInstallPackages(arg1:string,arg2:Array<string>):Promise<
 export function SimulateRemovePackages(arg1:string,arg2:Array<string>):Promise<packages.AptSimulationResult>;
 
 export function SimulateUpgradePackages(arg1:string):Promise<packages.AptSimulationResult>;
+
+export function StartCompareFileSnapshot(arg1:string):Promise<db.TaskRecord>;
+
+export function StartCreateFileSnapshot(arg1:string,arg2:string,arg3:string,arg4:string):Promise<db.TaskRecord>;
+
+export function StartSecurityFileScan(arg1:security.ScanFilesRequest):Promise<db.TaskRecord>;
 
 export function StartTerminalSession(arg1:terminal.StartSessionRequest):Promise<terminal.TerminalSessionInfo>;
 

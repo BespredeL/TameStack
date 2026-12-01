@@ -172,6 +172,24 @@ func (a *App) CancelSecurityScan() {
 	}
 }
 
+func (a *App) StartSecurityFileScan(req security.ScanFilesRequest) (*db.TaskRecord, error) {
+	return withLock(a, func() (*db.TaskRecord, error) {
+		return a.securityService.StartFileScanTask(a.ctx, req)
+	})
+}
+
+func (a *App) StartCreateFileSnapshot(serverID, siteID, name, basePath string) (*db.TaskRecord, error) {
+	return withLock(a, func() (*db.TaskRecord, error) {
+		return a.securityService.StartCreateSnapshotTask(a.ctx, serverID, siteID, name, basePath)
+	})
+}
+
+func (a *App) StartCompareFileSnapshot(snapshotID string) (*db.TaskRecord, error) {
+	return withLock(a, func() (*db.TaskRecord, error) {
+		return a.securityService.StartCompareSnapshotTask(a.ctx, snapshotID)
+	})
+}
+
 func (a *App) DeleteSecurityFile(serverID, filePath string) error {
 	if err := a.requireUnlocked(); err != nil {
 		return err

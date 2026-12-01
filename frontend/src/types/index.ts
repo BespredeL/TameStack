@@ -147,7 +147,7 @@ export interface TaskRecord {
   server_id: string;
   operation_type: string;
   title: string;
-  status: 'pending' | 'running' | 'completed' | 'failed' | 'cancelled';
+  status: 'pending' | 'running' | 'paused' | 'completed' | 'failed' | 'cancelled';
   current_step: string;
   progress: number;
   payload: string;

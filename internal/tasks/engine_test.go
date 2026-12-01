@@ -1,4 +1,4 @@
-﻿package tasks
+package tasks
 
 import (
 	"context"
@@ -217,5 +217,80 @@ func TestTaskEngineStopCancelsTasksAndRefusesNewWork(t *testing.T) {
 	}
 	if err := engine.Stop(context.Background()); err != nil {
 		t.Errorf("second Stop must be a no-op, got %v", err)
+	}
+}
+
+func TestTaskEnginePauseResumeAndCancelPaused(t *testing.T) {
+	tmpDir := testutil.Workspace(t)
+	dbPath := filepath.Join(tmpDir, "test_pause_resume.db")
+	database, err := db.Open(dbPath)
+	if err != nil {
+		t.Fatalf("failed to open database: %v", err)
+	}
+	defer database.Close()
+
+	// Seed a stale running task to verify recovery on Start()
+	stale := &db.TaskRecord{
+		ID:            "stale-1",
+		OperationType: "mock_op",
+		Title:         "Stale task",
+		Status:        string(StatusRunning),
+	}
+	if err := database.SaveTask(context.Background(), stale); err != nil {
+		t.Fatalf("failed to save stale task: %v", err)
+	}
+
+	engine := NewEngine(database, 1)
+	step1Reached := make(chan struct{})
+	step2Done := make(chan struct{})
+
+	engine.RegisterHandler("pausable_op", func(ctx context.Context, task *db.TaskRecord, logger TaskLogger) (string, error) {
+		close(step1Reached)
+		for i := 0; i < 3; i++ {
+			if err := logger.WaitIfPaused(ctx); err != nil {
+				return "", err
+			}
+			time.Sleep(25 * time.Millisecond)
+		}
+		close(step2Done)
+		return "resumed-ok", nil
+	})
+	engine.Start()
+	defer engine.Stop(context.Background())
+
+	recovered, _ := database.GetTask(context.Background(), "stale-1")
+	if recovered == nil || recovered.Status != string(StatusFailed) {
+		t.Fatalf("expected stale task to be recovered as failed, got %+v", recovered)
+	}
+
+	task, err := engine.Submit("", "pausable_op", "Pausable Task", "{}")
+	if err != nil {
+		t.Fatalf("submit failed: %v", err)
+	}
+	<-step1Reached
+
+	if err := engine.Pause(task.ID); err != nil {
+		t.Fatalf("Pause failed: %v", err)
+	}
+	rec, _ := database.GetTask(context.Background(), task.ID)
+	if rec.Status != string(StatusPaused) {
+		t.Fatalf("expected paused status, got %s", rec.Status)
+	}
+
+	if err := engine.Resume(task.ID); err != nil {
+		t.Fatalf("Resume failed: %v", err)
+	}
+	<-step2Done
+
+	// Wait for completion
+	for i := 0; i < 20; i++ {
+		rec, _ = database.GetTask(context.Background(), task.ID)
+		if rec.Status == string(StatusCompleted) {
+			break
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	if rec.Status != string(StatusCompleted) || rec.Result != "resumed-ok" {
+		t.Fatalf("expected completed with resumed-ok, got status=%s result=%s", rec.Status, rec.Result)
 	}
 }

@@ -590,6 +590,10 @@ export function GetTailLog(arg1, arg2, arg3) {
   return window['go']['main']['App']['GetTailLog'](arg1, arg2, arg3);
 }
 
+export function GetTask(arg1) {
+  return window['go']['main']['App']['GetTask'](arg1);
+}
+
 export function GetTaskLogs(arg1) {
   return window['go']['main']['App']['GetTaskLogs'](arg1);
 }
@@ -810,6 +814,10 @@ export function OpenDataDirectory() {
   return window['go']['main']['App']['OpenDataDirectory']();
 }
 
+export function PauseTask(arg1) {
+  return window['go']['main']['App']['PauseTask'](arg1);
+}
+
 export function PlanCertbotInstall(arg1) {
   return window['go']['main']['App']['PlanCertbotInstall'](arg1);
 }
@@ -950,6 +958,10 @@ export function RestoreQuarantinedFile(arg1) {
   return window['go']['main']['App']['RestoreQuarantinedFile'](arg1);
 }
 
+export function ResumeTask(arg1) {
+  return window['go']['main']['App']['ResumeTask'](arg1);
+}
+
 export function RollbackSiteConfigFile(arg1) {
   return window['go']['main']['App']['RollbackSiteConfigFile'](arg1);
 }
@@ -1068,6 +1080,18 @@ export function SimulateRemovePackages(arg1, arg2) {
 
 export function SimulateUpgradePackages(arg1) {
   return window['go']['main']['App']['SimulateUpgradePackages'](arg1);
+}
+
+export function StartCompareFileSnapshot(arg1) {
+  return window['go']['main']['App']['StartCompareFileSnapshot'](arg1);
+}
+
+export function StartCreateFileSnapshot(arg1, arg2, arg3, arg4) {
+  return window['go']['main']['App']['StartCreateFileSnapshot'](arg1, arg2, arg3, arg4);
+}
+
+export function StartSecurityFileScan(arg1) {
+  return window['go']['main']['App']['StartSecurityFileScan'](arg1);
 }
 
 export function StartTerminalSession(arg1) {

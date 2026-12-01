@@ -22,9 +22,18 @@ import {
   History,
   Download,
   FolderMinus,
+  Pause,
+  Play,
+  Ban,
 } from 'lucide-react';
 import {
-  ScanSecurityFiles,
+  StartSecurityFileScan,
+  StartCreateFileSnapshot,
+  StartCompareFileSnapshot,
+  ListTasks,
+  PauseTask,
+  ResumeTask,
+  CancelTask,
   DeleteSecurityFile,
   AddFileExclusion,
   ListFileExclusions,
@@ -145,7 +154,7 @@ export const FileSecurityScanner: React.FC<FileSecurityScannerProps> = ({ server
 
   // Scan state
   const [isScanning, setIsScanning] = useState(false);
-  const [scanProgress, setScanProgress] = useState<{ phase: string; scanned: number; total: number; threats_found: number } | null>(null);
+  const [activeScanTask, setActiveScanTask] = useState<db.TaskRecord | null>(null);
   const [scanResult, setScanResult] = useState<security.ScanFilesResult | null>(null);
   const [scanError, setScanError] = useState<string | null>(null);
 
@@ -209,13 +218,72 @@ export const FileSecurityScanner: React.FC<FileSecurityScannerProps> = ({ server
     setDiffResult(null);
     setScanError(null);
     setViewingFile(null);
-    setScanProgress(null);
+    setActiveScanTask(null);
+    setIsScanning(false);
     if (serverId) {
       loadSites();
       loadExclusions();
       loadSnapshots();
       loadSignatures();
       loadQuarantine();
+      ListTasks(30)
+        .then((list) => {
+          const tasks = list || [];
+          const isActiveStatus = (s: string) => s === 'running' || s === 'paused' || s === 'pending';
+
+          const activeScan = tasks.find(
+            (tk) =>
+              tk.server_id === serverId &&
+              tk.operation_type === 'security_file_scan' &&
+              isActiveStatus(tk.status)
+          );
+          if (activeScan) {
+            setActiveScanTask(activeScan);
+            setIsScanning(true);
+          }
+
+          const activeSnapCreate = tasks.find(
+            (tk) =>
+              tk.server_id === serverId &&
+              tk.operation_type === 'security_snapshot_create' &&
+              isActiveStatus(tk.status)
+          );
+          if (activeSnapCreate) {
+            setIsCreatingSnapshot(true);
+          }
+
+          const activeSnapDiff = tasks.find(
+            (tk) =>
+              tk.server_id === serverId &&
+              tk.operation_type === 'security_snapshot_diff' &&
+              isActiveStatus(tk.status)
+          );
+          if (activeSnapDiff) {
+            setIsComparing(true);
+          }
+
+          if (!activeScan && !activeSnapDiff) {
+            const latestCompleted = tasks.find(
+              (tk) =>
+                tk.server_id === serverId &&
+                tk.status === 'completed' &&
+                Boolean(tk.result) &&
+                (tk.operation_type === 'security_file_scan' || tk.operation_type === 'security_snapshot_diff')
+            );
+            if (latestCompleted) {
+              try {
+                if (latestCompleted.operation_type === 'security_file_scan') {
+                  setScanResult(new security.ScanFilesResult(JSON.parse(latestCompleted.result)));
+                } else {
+                  setDiffResult(new security.SnapshotDiffResult(JSON.parse(latestCompleted.result)));
+                }
+              } catch {
+                // ignore malformed cached task result
+              }
+            }
+          }
+        })
+        .catch(() => {});
     }
   }, [serverId]);
 
@@ -289,16 +357,83 @@ export const FileSecurityScanner: React.FC<FileSecurityScannerProps> = ({ server
   };
 
   useEffect(() => {
-    const off = EventsOn('security:scan:progress', (p: any) => {
-      if (p) setScanProgress(p);
+    const offStarted = EventsOn('task:started', (tk: db.TaskRecord) => {
+      if (tk && tk.server_id === serverId && tk.operation_type === 'security_file_scan') {
+        setActiveScanTask(tk);
+        setIsScanning(true);
+      }
     });
-    return () => { off(); };
-  }, []);
+    const offProgress = EventsOn('task:progress', (data: { task_id: string; step: string; progress: number }) => {
+      if (!data) return;
+      setActiveScanTask((prev) =>
+        prev && prev.id === data.task_id
+          ? new db.TaskRecord({ ...prev, current_step: data.step, progress: data.progress })
+          : prev
+      );
+    });
+    const offPaused = EventsOn('task:paused', (tk: db.TaskRecord) => {
+      if (!tk) return;
+      setActiveScanTask((prev) => (prev && prev.id === tk.id ? tk : prev));
+    });
+    const offResumed = EventsOn('task:resumed', (tk: db.TaskRecord) => {
+      if (!tk) return;
+      setActiveScanTask((prev) => (prev && prev.id === tk.id ? tk : prev));
+    });
+    const offFinished = EventsOn('task:finished', (tk: db.TaskRecord) => {
+      if (!tk || tk.server_id !== serverId) return;
+      if (tk.operation_type === 'security_file_scan') {
+        setIsScanning(false);
+        setActiveScanTask(null);
+        if (tk.status === 'completed' && tk.result) {
+          try {
+            setScanResult(new security.ScanFilesResult(JSON.parse(tk.result)));
+          } catch (e) {
+            setScanError(getErrorMessage(e));
+          }
+        } else if (tk.status === 'failed') {
+          setScanError(tk.error_message || 'Scan failed');
+        }
+      } else if (tk.operation_type === 'security_snapshot_create') {
+        setIsCreatingSnapshot(false);
+        if (tk.status === 'completed') {
+          setSnapshotName('');
+          loadSnapshots();
+          try {
+            const snap = JSON.parse(tk.result || '{}');
+            showToast('success', t('fileScanner.snapshotCreatedToast', { name: snap.name || '', count: snap.files_count || 0 }));
+          } catch {
+            showToast('success', t('fileScanner.snapshotCreatedToast', { name: '', count: 0 }));
+          }
+        } else if (tk.status === 'failed') {
+          showToast('error', t('fileScanner.snapshotCreateError', { error: tk.error_message || 'Failed' }));
+        }
+      } else if (tk.operation_type === 'security_snapshot_diff') {
+        setIsComparing(false);
+        if (tk.status === 'completed' && tk.result) {
+          try {
+            const res = new security.SnapshotDiffResult(JSON.parse(tk.result));
+            setDiffResult(res);
+            showToast('success', t('fileScanner.snapshotComparedToast', { added: res.total_added, modified: res.total_modified, deleted: res.total_deleted }));
+          } catch (e) {
+            showToast('error', t('fileScanner.snapshotCompareError', { error: getErrorMessage(e) }));
+          }
+        } else if (tk.status === 'failed') {
+          showToast('error', t('fileScanner.snapshotCompareError', { error: tk.error_message || 'Failed' }));
+        }
+      }
+    });
+    return () => {
+      if (typeof offStarted === 'function') offStarted();
+      if (typeof offProgress === 'function') offProgress();
+      if (typeof offPaused === 'function') offPaused();
+      if (typeof offResumed === 'function') offResumed();
+      if (typeof offFinished === 'function') offFinished();
+    };
+  }, [serverId]);
 
   const handleScan = async () => {
     if (!serverId) return;
     setIsScanning(true);
-    setScanProgress({ phase: 'discovering', scanned: 0, total: 0, threats_found: 0 });
     setScanError(null);
     setScanResult(null);
     setDiffResult(null);
@@ -312,13 +447,11 @@ export const FileSecurityScanner: React.FC<FileSecurityScannerProps> = ({ server
         detect_malware: detectMalware,
         max_results: maxResults,
       });
-      const res = await ScanSecurityFiles(req);
-      setScanResult(res);
+      const task = await StartSecurityFileScan(req);
+      setActiveScanTask(task);
     } catch (err: unknown) {
       setScanError(getErrorMessage(err));
-    } finally {
       setIsScanning(false);
-      setScanProgress(null);
     }
   };
 
@@ -437,13 +570,9 @@ export const FileSecurityScanner: React.FC<FileSecurityScannerProps> = ({ server
     const name = snapshotName.trim();
     showToast('info', t('fileScanner.snapshotIndexingToast', { path: targetPath }));
     try {
-      const snap = await CreateFileSnapshot(serverId, '', name, targetPath);
-      setSnapshotName('');
-      await loadSnapshots();
-      showToast('success', t('fileScanner.snapshotCreatedToast', { name: snap.name, count: snap.files_count }));
+      await StartCreateFileSnapshot(serverId, '', name, targetPath);
     } catch (err: unknown) {
       showToast('error', t('fileScanner.snapshotCreateError', { error: getErrorMessage(err) }));
-    } finally {
       setIsCreatingSnapshot(false);
     }
   };
@@ -456,12 +585,9 @@ export const FileSecurityScanner: React.FC<FileSecurityScannerProps> = ({ server
     setIsSnapshotsOpen(false);
     showToast('info', t('fileScanner.snapshotComparingToast'));
     try {
-      const res = await CompareFileSnapshot(snapshotId);
-      setDiffResult(res);
-      showToast('success', t('fileScanner.snapshotComparedToast', { added: res.total_added, modified: res.total_modified, deleted: res.total_deleted }));
+      await StartCompareFileSnapshot(snapshotId);
     } catch (err: unknown) {
       showToast('error', t('fileScanner.snapshotCompareError', { error: getErrorMessage(err) }));
-    } finally {
       setIsComparing(false);
     }
   };
@@ -958,36 +1084,60 @@ export const FileSecurityScanner: React.FC<FileSecurityScannerProps> = ({ server
         </div>
       </div>
 
-      {isScanning && scanProgress && (
-        <div className="p-4 rounded-xl bg-indigo-500/10 border border-indigo-500/30 text-xs flex flex-col gap-2">
+      {activeScanTask && (
+        <div className={`p-4 rounded-xl border text-xs flex flex-col gap-2 ${
+          activeScanTask.status === 'paused'
+            ? 'bg-amber-500/10 border-amber-500/30'
+            : 'bg-indigo-500/10 border-indigo-500/30'
+        }`}>
           <div className="flex items-center justify-between gap-3">
             <div className="flex items-center gap-2 text-indigo-200 font-medium">
-              <Loader2 className="w-4 h-4 text-indigo-400 animate-spin shrink-0" />
+              {activeScanTask.status === 'paused' ? (
+                <Pause className="w-4 h-4 text-amber-400 shrink-0" />
+              ) : (
+                <Loader2 className="w-4 h-4 text-indigo-400 animate-spin shrink-0" />
+              )}
               <span>
-                {scanProgress.phase === 'discovering' || scanProgress.total === 0
-                  ? t('fileScanner.scanDiscovering')
-                  : t('fileScanner.scanProgress', {
-                      scanned: scanProgress.scanned,
-                      total: scanProgress.total,
-                      threats: scanProgress.threats_found,
-                    })}
+                {activeScanTask.current_step || t('fileScanner.scanDiscovering')}
+                {activeScanTask.progress > 0 ? ` (${activeScanTask.progress}%)` : ''}
               </span>
             </div>
-            <button
-              onClick={() => CancelSecurityScan().catch(() => {})}
-              className="px-2.5 py-1 rounded bg-rose-500/15 hover:bg-rose-500/25 text-rose-300 border border-rose-500/30 text-[11px] font-semibold transition cursor-pointer"
-            >
-              {t('fileScanner.cancelScanBtn')}
-            </button>
-          </div>
-          {scanProgress.total > 0 && (
-            <div className="w-full h-1.5 bg-slate-900 rounded-full overflow-hidden">
-              <div
-                className="h-full bg-indigo-500 transition-all duration-200"
-                style={{ width: `${Math.min(100, Math.round((scanProgress.scanned / scanProgress.total) * 100))}%` }}
-              />
+            <div className="flex items-center gap-1.5">
+              {(activeScanTask.status === 'running' || activeScanTask.status === 'pending') && (
+                <button
+                  onClick={() => PauseTask(activeScanTask.id).catch(() => {})}
+                  className="px-2.5 py-1 rounded bg-amber-500/15 hover:bg-amber-500/25 text-amber-300 border border-amber-500/30 text-[11px] font-semibold flex items-center gap-1 transition cursor-pointer"
+                >
+                  <Pause className="w-3 h-3" />
+                  <span>{t('tasks.pauseBtn')}</span>
+                </button>
+              )}
+              {activeScanTask.status === 'paused' && (
+                <button
+                  onClick={() => ResumeTask(activeScanTask.id).catch(() => {})}
+                  className="px-2.5 py-1 rounded bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-300 border border-emerald-500/30 text-[11px] font-semibold flex items-center gap-1 transition cursor-pointer"
+                >
+                  <Play className="w-3 h-3" />
+                  <span>{t('tasks.resumeBtn')}</span>
+                </button>
+              )}
+              <button
+                onClick={() => CancelTask(activeScanTask.id).catch(() => {})}
+                className="px-2.5 py-1 rounded bg-rose-500/15 hover:bg-rose-500/25 text-rose-300 border border-rose-500/30 text-[11px] font-semibold flex items-center gap-1 transition cursor-pointer"
+              >
+                <Ban className="w-3 h-3" />
+                <span>{t('fileScanner.cancelScanBtn')}</span>
+              </button>
             </div>
-          )}
+          </div>
+          <div className="w-full h-1.5 bg-slate-900 rounded-full overflow-hidden">
+            <div
+              className={`h-full transition-all duration-200 ${
+                activeScanTask.status === 'paused' ? 'bg-amber-500' : 'bg-indigo-500'
+              }`}
+              style={{ width: `${Math.min(100, activeScanTask.progress || 5)}%` }}
+            />
+          </div>
         </div>
       )}
 

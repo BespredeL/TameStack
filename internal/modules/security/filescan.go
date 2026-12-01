@@ -16,6 +16,7 @@ import (
 
 	"tamestack/internal/db"
 	"tamestack/internal/ssh"
+	"tamestack/internal/tasks"
 )
 
 var webshellRegexPattern = `eval\s*\(.*(base64_decode|gzinflate|str_rot13|gzuncompress|bzdecompress|hex2bin)|assert\s*\(\s*\$_(POST|GET|REQUEST|COOKIE)|(system|shell_exec|exec|passthru|popen|proc_open|call_user_func|call_user_func_array|create_function)\s*\(.*\$_(POST|GET|REQUEST|COOKIE)|\$_POST\[.+\]\s*\(\s*\$_POST|(c99shell|r57shell|WSO_VERSION|FilesMan|ALFA_DATA|Mini\s*Shell|b374k)|(preg_replace|mb_ereg_replace)\s*\(.*[\x27\x22]/e[\x27\x22]|(auto_prepend_file|auto_append_file)\s*=`
@@ -45,6 +46,10 @@ func (s *Service) ScanFiles(ctx context.Context, req ScanFilesRequest) (*ScanFil
 // ScanFilesWithProgress searches for recently changed and suspicious files in batches,
 // reporting live progress and keeping server load low with nice.
 func (s *Service) ScanFilesWithProgress(ctx context.Context, req ScanFilesRequest, onProgress func(ScanProgress)) (*ScanFilesResult, error) {
+	return s.scanFilesInternal(ctx, req, onProgress, nil)
+}
+
+func (s *Service) scanFilesInternal(ctx context.Context, req ScanFilesRequest, onProgress func(ScanProgress), taskLogger tasks.TaskLogger) (*ScanFilesResult, error) {
 	start := time.Now()
 	cleanPath := path.Clean(strings.TrimSpace(req.BasePath))
 	if cleanPath == "" || cleanPath == "." || !strings.HasPrefix(cleanPath, "/") {
@@ -228,6 +233,11 @@ fi
 		if len(grepCandidates) > 0 {
 			batchSize := 100
 			for i := 0; i < len(grepCandidates); i += batchSize {
+				if taskLogger != nil {
+					if err := taskLogger.WaitIfPaused(ctx); err != nil {
+						return nil, fmt.Errorf("сканирование отменено")
+					}
+				}
 				if err := ctx.Err(); err != nil {
 					return nil, fmt.Errorf("сканирование отменено")
 				}
@@ -236,6 +246,7 @@ fi
 					end = len(grepCandidates)
 				}
 				batch := grepCandidates[i:end]
+				batchCtx, batchCancel := context.WithTimeout(ctx, 60*time.Second)
 
 				escapedPaths := make([]string, len(batch))
 				for bIdx, p := range batch {
@@ -248,7 +259,7 @@ fi
 					strings.Join(escapedPaths, " "),
 				)
 
-				grepOut, _ := s.execCmd(ctx, client, grepCmd)
+				grepOut, _ := s.execCmd(batchCtx, client, grepCmd)
 				if grepOut != "" {
 					gScanner := newLineScanner(grepOut)
 					for gScanner.Scan() {
@@ -359,20 +370,27 @@ fi
 					}
 				}
 
-				if onProgress != nil {
+				if onProgress != nil || taskLogger != nil {
 					threatsSoFar := 0
 					for _, f := range scannedFiles {
 						if f.ThreatLevel != string(ThreatClean) {
 							threatsSoFar++
 						}
 					}
-					onProgress(ScanProgress{
-						Phase:        "scanning",
-						Scanned:      end,
-						Total:        len(grepCandidates),
-						ThreatsFound: threatsSoFar,
-					})
+					if onProgress != nil {
+						onProgress(ScanProgress{
+							Phase:        "scanning",
+							Scanned:      end,
+							Total:        len(grepCandidates),
+							ThreatsFound: threatsSoFar,
+						})
+					}
+					if taskLogger != nil {
+						pct := 10 + int(float64(end)/float64(len(grepCandidates))*85.0)
+						taskLogger.SetStep(fmt.Sprintf("Проверка файлов: %d / %d (угроз: %d)", end, len(grepCandidates), threatsSoFar), pct)
+					}
 				}
+				batchCancel()
 				if end < len(grepCandidates) {
 					time.Sleep(10 * time.Millisecond)
 				}
@@ -1424,4 +1442,106 @@ func appendUnique(slice []string, val string) []string {
 		}
 	}
 	return append(slice, val)
+}
+
+// --- Background Task Wrappers (Pause / Resume / Cancel) ---
+
+func (s *Service) StartFileScanTask(ctx context.Context, req ScanFilesRequest) (*db.TaskRecord, error) {
+	if s.engine == nil {
+		return nil, fmt.Errorf("движок задач не инициализирован")
+	}
+	payload, _ := json.Marshal(req)
+	title := fmt.Sprintf("Сканирование файлов: %s", path.Clean(strings.TrimSpace(req.BasePath)))
+	return s.engine.Submit(req.ServerID, "security_file_scan", title, string(payload))
+}
+
+func (s *Service) handleFileScanTask(ctx context.Context, task *db.TaskRecord, logger tasks.TaskLogger) (string, error) {
+	var req ScanFilesRequest
+	if err := json.Unmarshal([]byte(task.Payload), &req); err != nil {
+		return "", fmt.Errorf("ошибка разбора параметров сканирования: %w", err)
+	}
+	logger.SetStep("Поиск файлов на сервере...", 5)
+	res, err := s.scanFilesInternal(ctx, req, nil, logger)
+	if err != nil {
+		return "", err
+	}
+	logger.SetStep("Формирование отчёта...", 98)
+	out, err := json.Marshal(res)
+	if err != nil {
+		return "", err
+	}
+	return string(out), nil
+}
+
+func (s *Service) StartCreateSnapshotTask(ctx context.Context, serverID, siteID, name, basePath string) (*db.TaskRecord, error) {
+	if s.engine == nil {
+		return nil, fmt.Errorf("движок задач не инициализирован")
+	}
+	payload, _ := json.Marshal(map[string]string{
+		"server_id": serverID,
+		"site_id":   siteID,
+		"name":      name,
+		"base_path": basePath,
+	})
+	title := fmt.Sprintf("Создание снимка: %s", path.Clean(strings.TrimSpace(basePath)))
+	return s.engine.Submit(serverID, "security_snapshot_create", title, string(payload))
+}
+
+func (s *Service) handleCreateSnapshotTask(ctx context.Context, task *db.TaskRecord, logger tasks.TaskLogger) (string, error) {
+	var p struct {
+		ServerID string `json:"server_id"`
+		SiteID   string `json:"site_id"`
+		Name     string `json:"name"`
+		BasePath string `json:"base_path"`
+	}
+	if err := json.Unmarshal([]byte(task.Payload), &p); err != nil {
+		return "", err
+	}
+	if err := logger.WaitIfPaused(ctx); err != nil {
+		return "", err
+	}
+	logger.SetStep("Индексация файлов и расчёт SHA-256...", 25)
+	snap, err := s.CreateFileSnapshot(ctx, p.ServerID, p.SiteID, p.Name, p.BasePath)
+	if err != nil {
+		return "", err
+	}
+	out, _ := json.Marshal(snap)
+	return string(out), nil
+}
+
+func (s *Service) StartCompareSnapshotTask(ctx context.Context, snapshotID string) (*db.TaskRecord, error) {
+	if s.engine == nil {
+		return nil, fmt.Errorf("движок задач не инициализирован")
+	}
+	snap, err := s.database.GetFileSecuritySnapshot(ctx, snapshotID)
+	if err != nil {
+		return nil, err
+	}
+	if snap == nil {
+		return nil, fmt.Errorf("снимок не найден")
+	}
+	payload, _ := json.Marshal(map[string]string{
+		"snapshot_id": snapshotID,
+	})
+	title := fmt.Sprintf("Сравнение со снимком: %s", snap.Name)
+	return s.engine.Submit(snap.ServerID, "security_snapshot_diff", title, string(payload))
+}
+
+func (s *Service) handleCompareSnapshotTask(ctx context.Context, task *db.TaskRecord, logger tasks.TaskLogger) (string, error) {
+	var p struct {
+		SnapshotID string `json:"snapshot_id"`
+	}
+	if err := json.Unmarshal([]byte(task.Payload), &p); err != nil {
+		return "", err
+	}
+	if err := logger.WaitIfPaused(ctx); err != nil {
+		return "", err
+	}
+	logger.SetStep("Сверка файлов с эталоном...", 25)
+	diff, err := s.CompareWithSnapshot(ctx, p.SnapshotID)
+	if err != nil {
+		return "", err
+	}
+	out, _ := json.Marshal(diff)
+	return string(out), nil
 }

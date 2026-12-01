@@ -1,4 +1,4 @@
-﻿package security
+package security
 
 import (
 	"context"
@@ -43,6 +43,9 @@ func NewService(cfg *config.AppConfig, database *db.DB, vault *crypto.Vault, poo
 	engine.RegisterHandler("security_fail2ban_toggle_jail", s.handleFail2banToggleJailTask)
 	engine.RegisterHandler("security_apply_hardening", s.handleApplyHardeningTask)
 	engine.RegisterHandler("security_repair_web_access", s.handleRepairWebAccessTask)
+	engine.RegisterHandler("security_file_scan", s.handleFileScanTask)
+	engine.RegisterHandler("security_snapshot_create", s.handleCreateSnapshotTask)
+	engine.RegisterHandler("security_snapshot_diff", s.handleCompareSnapshotTask)
 
 	return s
 }

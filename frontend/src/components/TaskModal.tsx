@@ -1,6 +1,6 @@
 import React, { useEffect, useState, useRef } from 'react';
-import { CheckCircle2, AlertCircle, Clock, Loader2, Ban, Terminal } from 'lucide-react';
-import { GetTaskLogs, CancelTask } from '../../wailsjs/go/main/App';
+import { CheckCircle2, AlertCircle, Clock, Loader2, Ban, Terminal, Pause, Play } from 'lucide-react';
+import { GetTaskLogs, CancelTask, PauseTask, ResumeTask } from '../../wailsjs/go/main/App';
 import { EventsOn } from '../../wailsjs/runtime/runtime';
 import { TaskRecord, TaskLogRecord } from '../types';
 import { useTranslation } from '../i18n/LanguageContext';
@@ -67,6 +67,18 @@ export const TaskModal: React.FC<TaskModalProps> = ({ task, onClose }) => {
       }
     });
 
+    const cleanupPaused = EventsOn('task:paused', (data: any) => {
+      if (data && data.id === task.id) {
+        setCurrentTask(data as TaskRecord);
+      }
+    });
+
+    const cleanupResumed = EventsOn('task:resumed', (data: any) => {
+      if (data && data.id === task.id) {
+        setCurrentTask(data as TaskRecord);
+      }
+    });
+
     const cleanupFinished = EventsOn('task:finished', (data: any) => {
       if (data && data.id === task.id) {
         setCurrentTask(data as TaskRecord);
@@ -76,6 +88,8 @@ export const TaskModal: React.FC<TaskModalProps> = ({ task, onClose }) => {
     return () => {
       if (typeof cleanupLog === 'function') cleanupLog();
       if (typeof cleanupProgress === 'function') cleanupProgress();
+      if (typeof cleanupPaused === 'function') cleanupPaused();
+      if (typeof cleanupResumed === 'function') cleanupResumed();
       if (typeof cleanupFinished === 'function') cleanupFinished();
     };
   }, [task]);
@@ -117,6 +131,12 @@ export const TaskModal: React.FC<TaskModalProps> = ({ task, onClose }) => {
             <Loader2 className="w-3.5 h-3.5 animate-spin" /> {t('tasks.modal.statusRunning', { progress: currentTask.progress })}
           </Badge>
         );
+      case 'paused':
+        return (
+          <Badge variant="warning" size="sm" className="inline-flex items-center gap-1.5">
+            <Pause className="w-3.5 h-3.5" /> {t('tasks.modal.statusPaused', { progress: currentTask.progress })}
+          </Badge>
+        );
       case 'failed':
         return (
           <Badge variant="danger" size="sm" className="inline-flex items-center gap-1.5">
@@ -152,7 +172,42 @@ export const TaskModal: React.FC<TaskModalProps> = ({ task, onClose }) => {
         </Badge>
       }
       subtitle={t('tasks.modal.taskId', { id: currentTask.id })}
-      headerActions={getStatusBadge()}
+      headerActions={
+        <div className="flex items-center gap-2">
+          {(currentTask.status === 'running' || currentTask.status === 'pending') && (
+            <Button
+              variant="secondary"
+              size="xs"
+              onClick={() => PauseTask(currentTask.id).catch(console.error)}
+              icon={<Pause className="w-3.5 h-3.5 text-amber-400" />}
+            >
+              {t('tasks.pauseBtn')}
+            </Button>
+          )}
+          {currentTask.status === 'paused' && (
+            <Button
+              variant="secondary"
+              size="xs"
+              onClick={() => ResumeTask(currentTask.id).catch(console.error)}
+              icon={<Play className="w-3.5 h-3.5 text-emerald-400" />}
+            >
+              {t('tasks.resumeBtn')}
+            </Button>
+          )}
+          {(currentTask.status === 'running' || currentTask.status === 'paused' || currentTask.status === 'pending') && (
+            <Button
+              variant="danger"
+              size="xs"
+              loading={isCancelling}
+              onClick={handleCancel}
+              icon={<Ban className="w-3.5 h-3.5" />}
+            >
+              {t('tasks.stopBtn')}
+            </Button>
+          )}
+          {getStatusBadge()}
+        </div>
+      }
     >
       {/* Progress Bar & Current Step */}
       <div className="px-6 py-3 bg-slate-950/40 border-b border-slate-800 space-y-1.5">

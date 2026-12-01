@@ -1,4 +1,4 @@
-﻿package main
+package main
 
 import (
 	"context"
@@ -87,4 +87,24 @@ func (a *App) CancelTask(taskID string) error {
 		return err
 	}
 	return a.engine.Cancel(taskID)
+}
+
+func (a *App) PauseTask(taskID string) error {
+	if err := a.requireUnlocked(); err != nil {
+		return err
+	}
+	return a.engine.Pause(taskID)
+}
+
+func (a *App) ResumeTask(taskID string) error {
+	if err := a.requireUnlocked(); err != nil {
+		return err
+	}
+	return a.engine.Resume(taskID)
+}
+
+func (a *App) GetTask(taskID string) (*db.TaskRecord, error) {
+	return withLock(a, func() (*db.TaskRecord, error) {
+		return a.database.GetTask(a.ctx, taskID)
+	})
 }
