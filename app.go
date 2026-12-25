@@ -365,7 +365,14 @@ func (a *App) shutdown(ctx context.Context) {
 		stopCtx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 		defer cancel()
 		if err := a.engine.Stop(stopCtx); err != nil {
-			slog.Warn("task engine did not stop cleanly", slog.String("error", err.Error()))
+			slog.Error("task engine shutdown exceeded its grace period; waiting before closing shared resources",
+				slog.String("error", err.Error()))
+			// A handler may be inside a non-context-aware operation. Closing SSH/DB while
+			// it is still running can corrupt state; wait for actual worker termination.
+			if waitErr := a.engine.Stop(context.Background()); waitErr != nil {
+				slog.Error("task engine failed to stop", slog.String("error", waitErr.Error()))
+				return
+			}
 		}
 	}
 	if a.pool != nil {

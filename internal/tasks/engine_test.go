@@ -294,3 +294,62 @@ func TestTaskEnginePauseResumeAndCancelPaused(t *testing.T) {
 		t.Fatalf("expected completed with resumed-ok, got status=%s result=%s", rec.Status, rec.Result)
 	}
 }
+
+func TestTaskEngineStopWaitsForActiveHandler(t *testing.T) {
+	tmpDir := testutil.Workspace(t)
+	database, err := db.Open(filepath.Join(tmpDir, "test_stop_wait.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer database.Close()
+
+	engine := NewEngine(database, 1)
+	started := make(chan struct{})
+	release := make(chan struct{})
+	engine.RegisterHandler("blocking_stop", func(ctx context.Context, task *db.TaskRecord, logger TaskLogger) (string, error) {
+		close(started)
+		<-release // deliberately ignores context cancellation
+		return "done", nil
+	})
+	engine.Start()
+	if _, err := engine.Submit("", "blocking_stop", "blocking", "{}"); err != nil {
+		t.Fatal(err)
+	}
+	<-started
+
+	stopCtx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
+	defer cancel()
+	if err := engine.Stop(stopCtx); err == nil {
+		t.Fatal("expected first Stop to time out while handler is blocked")
+	}
+	secondDone := make(chan error, 1)
+	go func() { secondDone <- engine.Stop(context.Background()) }()
+	select {
+	case err := <-secondDone:
+		t.Fatalf("second Stop returned before handler exited: %v", err)
+	case <-time.After(30 * time.Millisecond):
+	}
+	close(release)
+	select {
+	case err := <-secondDone:
+		if err != nil { t.Fatalf("Stop returned error: %v", err) }
+	case <-time.After(time.Second):
+		t.Fatal("Stop did not finish after handler exited")
+	}
+}
+
+func TestTaskEngineDoesNotAcceptTasksAfterStop(t *testing.T) {
+	tmpDir := testutil.Workspace(t)
+	database, err := db.Open(filepath.Join(tmpDir, "test_stop_submit.db"))
+	if err != nil { t.Fatal(err) }
+	defer database.Close()
+
+	engine := NewEngine(database, 1)
+	if err := engine.Stop(context.Background()); err != nil { t.Fatal(err) }
+	engine.RegisterHandler("after_stop", func(context.Context, *db.TaskRecord, TaskLogger) (string, error) {
+		return "unexpected", nil
+	})
+	if _, err := engine.Submit("", "after_stop", "must reject", "{}"); err == nil {
+		t.Fatal("expected submit to be rejected after Stop")
+	}
+}

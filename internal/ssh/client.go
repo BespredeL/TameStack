@@ -3,6 +3,8 @@ package ssh
 import (
 	"bufio"
 	"bytes"
+	cryptorand "crypto/rand"
+	"encoding/hex"
 	"context"
 	"errors"
 	"fmt"
@@ -31,6 +33,7 @@ type SSHClient struct {
 	sudoPassword  string
 	sudoAskpass   string
 	askpassDir    string
+	mysqlDefaultsFiles map[string]struct{}
 	stopKeepAlive chan struct{}
 }
 
@@ -307,6 +310,12 @@ printf '%s\n' "$d"
 	return nil
 }
 
+// escapeMySQLOptionValue escapes backslashes and double quotes for a quoted
+// MySQL option-file value. Newlines are rejected by InstallMySQLDefaults.
+func escapeMySQLOptionValue(value string) string {
+	return strings.NewReplacer("\\", "\\\\", "\"", "\\\"").Replace(value)
+}
+
 // InstallMySQLDefaults writes a mode-600 client defaults file over stdin.
 // The password is not placed on the remote command line.
 func (c *SSHClient) InstallMySQLDefaults(ctx context.Context, password string) (string, error) {
@@ -316,7 +325,8 @@ func (c *SSHClient) InstallMySQLDefaults(ctx context.Context, password string) (
 	if strings.ContainsAny(password, "\r\n") {
 		return "", errors.New("mysql password contains a newline")
 	}
-	body := "[client]\nuser=root\npassword=" + password + "\n"
+	escapedPassword := escapeMySQLOptionValue(password)
+	body := "[client]\nuser=root\npassword=\"" + escapedPassword + "\"\n"
 	script := `umask 077
 f=$(mktemp /tmp/.sh_my.XXXXXX) || exit 1
 cat > "$f" || exit 1
@@ -328,10 +338,62 @@ printf '%s\n' "$f"
 		return "", fmt.Errorf("failed to write mysql defaults file: %s %v", stderr, err)
 	}
 	path := strings.TrimSpace(string(out))
-	if path == "" || strings.ContainsAny(path, "\r\n'\"$`;|&") {
+	if path == "" || strings.ContainsAny(path, "\r\n'\"$;|&") || strings.Contains(path, "`") {
 		return "", errors.New("unexpected mysql defaults path")
 	}
+	c.mu.Lock()
+	if c.mysqlDefaultsFiles == nil {
+		c.mysqlDefaultsFiles = make(map[string]struct{})
+	}
+	c.mysqlDefaultsFiles[path] = struct{}{}
+	c.mu.Unlock()
 	return path, nil
+}
+
+// CleanupMySQLDefaults removes temporary MySQL credential files created by this
+// SSH client. Failed removals remain tracked and are retried when the client closes.
+func (c *SSHClient) CleanupMySQLDefaultsFile(ctx context.Context, path string) error {
+	if path == "" {
+		return nil
+	}
+	if strings.ContainsAny(path, "\r\n'\"$;|&") || strings.Contains(path, "`") {
+		return errors.New("refused unsafe MySQL defaults path")
+	}
+	c.mu.Lock()
+	_, tracked := c.mysqlDefaultsFiles[path]
+	c.mu.Unlock()
+	if !tracked {
+		return nil
+	}
+
+	_, stderr, code, err := c.execRaw(ctx, "rm -f -- "+ShellEscape(path), nil)
+	if err != nil || code != 0 {
+		return fmt.Errorf("failed to remove MySQL defaults file %s: %s %v", path, strings.TrimSpace(string(stderr)), err)
+	}
+	c.mu.Lock()
+	delete(c.mysqlDefaultsFiles, path)
+	c.mu.Unlock()
+	return nil
+}
+
+func (c *SSHClient) CleanupMySQLDefaults(ctx context.Context) error {
+	c.mu.Lock()
+	paths := make([]string, 0, len(c.mysqlDefaultsFiles))
+	for path := range c.mysqlDefaultsFiles {
+		paths = append(paths, path)
+	}
+	c.mu.Unlock()
+
+	var cleanupErrors []string
+	for _, path := range paths {
+		if err := c.CleanupMySQLDefaultsFile(ctx, path); err != nil {
+			cleanupErrors = append(cleanupErrors, err.Error())
+		}
+	}
+	if len(cleanupErrors) > 0 {
+		return fmt.Errorf("failed to clean MySQL defaults files: %s", strings.Join(cleanupErrors, "; "))
+	}
+	return nil
 }
 
 // ExecStdin runs a remote command with the provided standard input.
@@ -525,15 +587,23 @@ func (c *SSHClient) getSFTP() (*sftp.Client, error) {
 // Every remote path is single-quoted so that $(), backticks or $VAR inside a filename stay
 // literal instead of being expanded by the remote shell.
 func (c *SSHClient) sudoWriteScript(remoteDir, remotePath, tmpName string, mode os.FileMode) string {
+	stagedPath := filepath.ToSlash(filepath.Join(remoteDir, ".tamestack-write-"+filepath.Base(tmpName)))
 	return fmt.Sprintf(`%s
-$SUDO mkdir -p %s 2>/dev/null
-$SUDO cp %s %s
-$SUDO chmod %04o %s
-rm -f %s
+set -eu
+dir=%s
+staged=%s
+cleanup() { $SUDO rm -f -- "$staged"; }
+trap cleanup EXIT
+$SUDO mkdir -p -- "$dir"
+$SUDO cp -- %s "$staged"
+$SUDO chmod %04o "$staged"
+$SUDO mv -f -- "$staged" %s
+trap - EXIT
+rm -f -- %s
 `, c.SudoHeader(),
 		ShellEscape(filepath.ToSlash(remoteDir)),
+		ShellEscape(stagedPath),
 		ShellEscape(tmpName),
-		ShellEscape(filepath.ToSlash(remotePath)),
 		mode,
 		ShellEscape(filepath.ToSlash(remotePath)),
 		ShellEscape(tmpName))
@@ -551,6 +621,18 @@ fi
 `, c.SudoHeader(), quoted, quoted)
 }
 
+// writeFull rejects short writes even when the writer does not return an error.
+func writeFull(w io.Writer, content []byte) error {
+	n, err := w.Write(content)
+	if err != nil {
+		return err
+	}
+	if n != len(content) {
+		return io.ErrShortWrite
+	}
+	return nil
+}
+
 // WriteFile writes content to a remote file path with specified permissions.
 // If direct SFTP write fails with permission denied, it automatically attempts elevation via sudo.
 func (c *SSHClient) WriteFile(ctx context.Context, remotePath string, content []byte, mode os.FileMode) error {
@@ -563,45 +645,77 @@ func (c *SSHClient) WriteFile(ctx context.Context, remotePath string, content []
 		return err
 	}
 
-	remoteDir := filepath.Dir(remotePath)
-	mkdirErr := sc.MkdirAll(filepath.ToSlash(remoteDir))
+	remotePath = filepath.ToSlash(remotePath)
+	remoteDir := filepath.ToSlash(filepath.Dir(remotePath))
+	random := make([]byte, 12)
+	if _, err := cryptorand.Read(random); err != nil {
+		return fmt.Errorf("failed to generate temporary file name: %w", err)
+	}
+	tempPath := filepath.ToSlash(filepath.Join(remoteDir, ".tamestack-write-"+hex.EncodeToString(random)))
 
-	f, openErr := sc.OpenFile(filepath.ToSlash(remotePath), os.O_WRONLY|os.O_CREATE|os.O_TRUNC)
-	if openErr != nil || mkdirErr != nil {
-		if openErr == nil && f != nil {
-			_ = f.Close()
-		}
-		// Fallback for permission-denied directories or root-owned files:
-		// Write to a temporary file in /tmp and copy it into place through the sudo wrapper
-		tmpName := fmt.Sprintf("/tmp/.sh_write_%d_%d", time.Now().UnixNano(), os.Getpid())
-		tf, tmpErr := sc.OpenFile(tmpName, os.O_WRONLY|os.O_CREATE|os.O_TRUNC)
-		if tmpErr == nil {
-			_, writeErr := tf.Write(content)
-			tf.Close()
+	// First try an atomic SFTP write in the same directory. PosixRename
+	// atomically replaces an existing destination on servers supporting it.
+	if err := sc.MkdirAll(remoteDir); err == nil {
+		f, openErr := sc.OpenFile(tempPath, os.O_WRONLY|os.O_CREATE|os.O_EXCL)
+		if openErr == nil {
+			// A newly created SFTP file may inherit a permissive server umask.
+			// Restrict it before writing any potentially sensitive bytes.
+			writeErr := f.Chmod(0600)
 			if writeErr == nil {
-				_ = sc.Chmod(tmpName, mode)
-				cmd := c.sudoWriteScript(remoteDir, remotePath, tmpName, mode)
-				out, stderr, code, execErr := c.Exec(ctx, cmd)
-				if execErr == nil && code == 0 {
-					return nil
-				}
-				_ = sc.Remove(tmpName)
-				return fmt.Errorf("failed to write %s: %s %s", remotePath, string(out), string(stderr))
+				writeErr = writeFull(f, content)
 			}
-			_ = sc.Remove(tmpName)
+			if writeErr == nil {
+				writeErr = f.Sync()
+			}
+			if writeErr == nil {
+				writeErr = f.Chmod(mode)
+			}
+			closeErr := f.Close()
+			if writeErr == nil {
+				writeErr = closeErr
+			}
+			if writeErr == nil {
+				writeErr = sc.PosixRename(tempPath, remotePath)
+			}
+			if writeErr == nil {
+				return nil
+			}
+			_ = sc.Remove(tempPath)
 		}
-		if openErr != nil {
-			return fmt.Errorf("failed to open remote file %s: %w", remotePath, openErr)
-		}
-		return fmt.Errorf("failed to create directory %s: %w", remoteDir, mkdirErr)
-	}
-	defer f.Close()
-
-	if _, err := f.Write(content); err != nil {
-		return fmt.Errorf("failed to write content to %s: %w", remotePath, err)
 	}
 
-	return sc.Chmod(filepath.ToSlash(remotePath), mode)
+	// Permission-denied paths (or servers without the SFTP POSIX rename
+	// extension) use a private /tmp staging file and an elevated same-filesystem
+	// rename. The old destination remains intact until the final mv succeeds.
+	localTmp := "/tmp/.tamestack-write-" + hex.EncodeToString(random)
+	tf, tmpErr := sc.OpenFile(localTmp, os.O_WRONLY|os.O_CREATE|os.O_EXCL)
+	if tmpErr != nil {
+		return fmt.Errorf("failed to create remote staging file for %s: %w", remotePath, tmpErr)
+	}
+	// Restrict the /tmp staging file before writing any potentially sensitive bytes.
+	writeErr := tf.Chmod(0600)
+	if writeErr == nil {
+		writeErr = writeFull(tf, content)
+	}
+	if writeErr == nil {
+		writeErr = tf.Sync()
+	}
+	closeErr := tf.Close()
+	if writeErr == nil {
+		writeErr = closeErr
+	}
+	if writeErr != nil {
+		_ = sc.Remove(localTmp)
+		return fmt.Errorf("failed to stage content for %s: %w", remotePath, writeErr)
+	}
+
+	cmd := c.sudoWriteScript(remoteDir, remotePath, localTmp, mode)
+	out, stderr, code, execErr := c.Exec(ctx, cmd)
+	_ = sc.Remove(localTmp)
+	if execErr != nil || code != 0 {
+		return fmt.Errorf("failed to atomically write %s: %s %s %v", remotePath, strings.TrimSpace(string(out)), strings.TrimSpace(string(stderr)), execErr)
+	}
+	return nil
 }
 
 // ReadFile reads bytes from a remote file up to a maximum limit (e.g. 10MB).
@@ -666,6 +780,9 @@ func (c *SSHClient) removeAskpass() {
 }
 
 func (c *SSHClient) Close() error {
+	cleanupCtx, cancelCleanup := context.WithTimeout(context.Background(), 5*time.Second)
+	_ = c.CleanupMySQLDefaults(cleanupCtx)
+	cancelCleanup()
 	c.removeAskpass()
 
 	c.mu.Lock()

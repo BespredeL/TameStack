@@ -67,6 +67,8 @@ type Engine struct {
 	workerCount  int
 	isStarted    bool
 	isStopped    bool
+	isStopping   bool
+	stopDone     chan struct{}
 	sendMu       sync.RWMutex
 	wg           sync.WaitGroup
 }
@@ -106,18 +108,17 @@ func (e *Engine) RegisterHandler(operationType string, handler TaskHandler) {
 // left behind by an unexpected previous shutdown.
 func (e *Engine) Start() {
 	e.mu.Lock()
-	if e.isStarted {
+	// The queue is closed permanently by Stop; the engine is a one-shot lifecycle.
+	if e.isStarted || e.isStopped {
 		e.mu.Unlock()
 		return
 	}
 	e.isStarted = true
-	e.isStopped = false
+	e.wg.Add(e.workerCount)
 	e.mu.Unlock()
 
 	e.recoverStaleTasks()
-
 	for i := 0; i < e.workerCount; i++ {
-		e.wg.Add(1)
 		go e.workerLoop(i)
 	}
 }
@@ -146,12 +147,25 @@ func (e *Engine) recoverStaleTasks() {
 // already closed and to an encrypted container that is being sealed.
 func (e *Engine) Stop(ctx context.Context) error {
 	e.mu.Lock()
-	if !e.isStarted {
+	if e.isStopping {
+		done := e.stopDone
+		e.mu.Unlock()
+		select {
+		case <-done:
+			return nil
+		case <-ctx.Done():
+			return fmt.Errorf("task workers did not finish before shutdown ended: %w", ctx.Err())
+		}
+	}
+	if e.isStopped && !e.isStarted {
 		e.mu.Unlock()
 		return nil
 	}
+	e.isStopping = true
 	e.isStarted = false
 	e.isStopped = true
+	e.stopDone = make(chan struct{})
+	done := e.stopDone
 	cancels := make([]context.CancelFunc, 0, len(e.cancelFuncs))
 	for _, cancel := range e.cancelFuncs {
 		cancels = append(cancels, cancel)
@@ -172,14 +186,17 @@ func (e *Engine) Stop(ctx context.Context) error {
 		ctrl.mu.Unlock()
 	}
 	e.mu.Unlock()
+
 	e.sendMu.Lock()
 	close(e.taskQueue)
 	e.sendMu.Unlock()
 
-	done := make(chan struct{})
 	go func() {
 		e.wg.Wait()
+		e.mu.Lock()
+		e.isStopping = false
 		close(done)
+		e.mu.Unlock()
 	}()
 	select {
 	case <-done:
@@ -189,7 +206,6 @@ func (e *Engine) Stop(ctx context.Context) error {
 	}
 }
 
-// SetServerMode updates the server session operating mode ("audit" or "management").
 func (e *Engine) SetServerMode(serverID, mode string) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
@@ -627,6 +643,7 @@ func (e *Engine) runTask(task *db.TaskRecord) {
 func (e *Engine) executeTask(task *db.TaskRecord) {
 	e.mu.Lock()
 	parent := e.appCtx
+	stopping := e.isStopped
 	e.mu.Unlock()
 	if parent == nil {
 		parent = context.Background()
@@ -640,7 +657,14 @@ func (e *Engine) executeTask(task *db.TaskRecord) {
 	ctrl.mu.Unlock()
 
 	e.mu.Lock()
-	e.cancelFuncs[task.ID] = cancel
+	preCancelled := e.cancelledIDs[task.ID]
+	if preCancelled {
+		delete(e.cancelledIDs, task.ID)
+	}
+	stopping = stopping || e.isStopped
+	if !preCancelled && !stopping {
+		e.cancelFuncs[task.ID] = cancel
+	}
 	handler := e.handlers[task.OperationType]
 	e.mu.Unlock()
 
@@ -651,6 +675,16 @@ func (e *Engine) executeTask(task *db.TaskRecord) {
 		delete(e.cancelledIDs, task.ID)
 		e.mu.Unlock()
 	}()
+
+	if preCancelled || stopping {
+		cancel()
+		reason := "Operation cancelled by user."
+		if stopping {
+			reason = "TameStack is shutting down; the task was not started"
+		}
+		e.discardUnstartedTask(task, reason)
+		return
+	}
 
 	logger := &taskLoggerImpl{
 		engine: e,

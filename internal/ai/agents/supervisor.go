@@ -1,4 +1,4 @@
-﻿package agents
+package agents
 
 import (
 	"context"
@@ -22,6 +22,8 @@ type agentEntry struct {
 	lastError  string
 	findings   []AgentFinding
 	stopChan   chan struct{}
+	running    bool
+	runCancel  context.CancelFunc
 }
 
 // Supervisor manages life cycle, scheduling, and findings aggregation for autonomous agents.
@@ -32,14 +34,20 @@ type Supervisor struct {
 	allFindings   []AgentFinding
 	maxFindings   int
 	isRunning     bool
+	isStopping    bool
+	isStopped     bool
+	stopDone      chan struct{}
 	rootCtx       context.Context
 	rootCancel    context.CancelFunc
+	wg            sync.WaitGroup
+	activeRuns    map[string]context.CancelFunc
 }
 
 // NewSupervisor instantiates the agent supervisor.
 func NewSupervisor(memService *memory.Service) *Supervisor {
 	return &Supervisor{
 		agents:        make(map[string]*agentEntry),
+		activeRuns:    make(map[string]context.CancelFunc),
 		memoryService: memService,
 		allFindings:   make([]AgentFinding, 0),
 		maxFindings:   100,
@@ -48,166 +56,256 @@ func NewSupervisor(memService *memory.Service) *Supervisor {
 
 // Register adds an autonomous agent to the supervisor pool.
 func (s *Supervisor) Register(agent Agent) {
+	if agent == nil {
+		return
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	s.agents[agent.ID()] = &agentEntry{
+	id := agent.ID()
+	if cancel := s.activeRuns[id]; cancel != nil {
+		cancel()
+	}
+	if previous := s.agents[id]; previous != nil {
+		if previous.stopChan != nil {
+			close(previous.stopChan)
+			previous.stopChan = nil
+		}
+		if previous.runCancel != nil {
+			previous.runCancel()
+		}
+	}
+	entry := &agentEntry{
 		agent:      agent,
 		enabled:    true,
 		interval:   agent.DefaultInterval(),
 		lastStatus: "idle",
 		findings:   make([]AgentFinding, 0),
 	}
+	s.agents[id] = entry
+	if s.isRunning && !s.isStopping {
+		s.startAgentLoopLocked(id, entry)
+	}
 }
 
 // Start launches scheduling loops for all enabled agents.
 func (s *Supervisor) Start(ctx context.Context) {
 	s.mu.Lock()
-	if s.isRunning {
-		s.mu.Unlock()
+	defer s.mu.Unlock()
+
+	if s.isRunning || s.isStopping {
 		return
 	}
+	s.isStopped = false
 	s.isRunning = true
 	s.rootCtx, s.rootCancel = context.WithCancel(ctx)
-	s.mu.Unlock()
-
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-
 	for id, entry := range s.agents {
 		if entry.enabled {
-			s.startAgentLoop(id, entry)
+			s.startAgentLoopLocked(id, entry)
 		}
 	}
 }
 
-// Stop gracefully stops all running agent timers.
+// Stop cancels scheduled and manual runs and waits until all agent work has exited.
 func (s *Supervisor) Stop() {
 	s.mu.Lock()
-	defer s.mu.Unlock()
-
-	if !s.isRunning {
+	if s.isStopping {
+		done := s.stopDone
+		s.mu.Unlock()
+		if done != nil {
+			<-done
+		}
 		return
 	}
+	s.isStopping = true
+	s.isStopped = true
 	s.isRunning = false
+	s.stopDone = make(chan struct{})
+	done := s.stopDone
 	if s.rootCancel != nil {
 		s.rootCancel()
 	}
-
+	for _, cancel := range s.activeRuns {
+		cancel()
+	}
 	for _, entry := range s.agents {
 		if entry.stopChan != nil {
 			close(entry.stopChan)
 			entry.stopChan = nil
 		}
+		if entry.runCancel != nil {
+			entry.runCancel()
+		}
 	}
+	s.mu.Unlock()
+
+	// TriggerAgent and scheduler registration both add to wg under mu and reject
+	// work after isStopping becomes true, so the WaitGroup cannot gain new work here.
+	s.wg.Wait()
+
+	s.mu.Lock()
+	s.rootCtx = nil
+	s.rootCancel = nil
+	s.isStopping = false
+	s.stopDone = nil
+	close(done)
+	s.mu.Unlock()
 }
 
-func (s *Supervisor) startAgentLoop(id string, entry *agentEntry) {
+func (s *Supervisor) startAgentLoopLocked(id string, entry *agentEntry) {
 	if entry.stopChan != nil {
 		close(entry.stopChan)
 	}
-	entry.stopChan = make(chan struct{})
-	stopCh := entry.stopChan
+	stopCh := make(chan struct{})
+	entry.stopChan = stopCh
 	interval := entry.interval
 	if interval < 10*time.Second {
 		interval = 10 * time.Second
 	}
-
 	next := time.Now().Add(interval)
 	entry.nextRunAt = &next
+	rootCtx := s.rootCtx
 
+	s.wg.Add(1)
 	go func() {
+		defer s.wg.Done()
 		ticker := time.NewTicker(interval)
 		defer ticker.Stop()
 
 		for {
 			select {
-			case <-s.rootCtx.Done():
+			case <-rootCtx.Done():
 				return
 			case <-stopCh:
 				return
 			case <-ticker.C:
-				s.runScheduledAgent(id)
+				_, _ = s.TriggerAgent(rootCtx, id)
 				s.mu.Lock()
-				nxt := time.Now().Add(interval)
-				entry.nextRunAt = &nxt
+				if s.isRunning && s.agents[id] == entry && entry.enabled {
+					nxt := time.Now().Add(interval)
+					entry.nextRunAt = &nxt
+				}
 				s.mu.Unlock()
 			}
 		}
 	}()
 }
 
-// runScheduledAgent keeps a panicking agent from taking the process — and with
-// it every SSH session — down, and from silently losing its own schedule.
+// runScheduledAgent delegates panic handling and lifecycle tracking to TriggerAgent.
 func (s *Supervisor) runScheduledAgent(agentID string) {
-	defer func() {
-		if p := recover(); p != nil {
-			slog.Error("scheduled agent panicked",
-				slog.String("agent_id", agentID),
-				slog.Any("panic", p),
-				slog.String("stack", string(debug.Stack())))
-		}
-	}()
-	_, _ = s.TriggerAgent(s.rootCtx, agentID)
+	s.mu.RLock()
+	ctx := s.rootCtx
+	s.mu.RUnlock()
+	if ctx == nil {
+		return
+	}
+	_, _ = s.TriggerAgent(ctx, agentID)
 }
 
 // TriggerAgent executes a single agent run immediately on demand.
 func (s *Supervisor) TriggerAgent(ctx context.Context, agentID string) ([]AgentFinding, error) {
-	s.mu.RLock()
+	s.mu.Lock()
+	if s.isStopping || s.isStopped {
+		s.mu.Unlock()
+		return nil, fmt.Errorf("supervisor is stopped or stopping")
+	}
 	entry, exists := s.agents[agentID]
-	s.mu.RUnlock()
-
 	if !exists {
+		s.mu.Unlock()
 		return nil, fmt.Errorf("агент %s не найден", agentID)
 	}
+	if entry.running || s.activeRuns[agentID] != nil {
+		s.mu.Unlock()
+		return nil, fmt.Errorf("агент %s уже выполняется", agentID)
+	}
 
+	runCtx, cancel := context.WithCancel(ctx)
+	entry.running = true
+	entry.runCancel = cancel
+	s.activeRuns[agentID] = cancel
 	now := time.Now().UTC()
-	s.mu.Lock()
 	entry.lastRunAt = &now
 	entry.lastStatus = "running"
+	entry.lastError = ""
+	s.wg.Add(1)
 	s.mu.Unlock()
 
-	findings, err := entry.agent.Run(ctx)
+	defer s.wg.Done()
+	defer cancel()
+
+	findings, runErr := runAgentSafely(runCtx, agentID, entry.agent)
 
 	s.mu.Lock()
-	defer s.mu.Unlock()
-
-	if err != nil {
+	if s.agents[agentID] != entry {
+		entry.running = false
+		entry.runCancel = nil
+		delete(s.activeRuns, agentID)
+		s.mu.Unlock()
+		return nil, fmt.Errorf("agent %s was replaced during run", agentID)
+	}
+	if runErr != nil {
+		entry.running = false
+		entry.runCancel = nil
 		entry.lastStatus = "error"
-		entry.lastError = err.Error()
-		return nil, err
+		entry.lastError = runErr.Error()
+		delete(s.activeRuns, agentID)
+		s.mu.Unlock()
+		return nil, runErr
 	}
 
 	entry.lastError = ""
 	hasWarning := false
-	for _, f := range findings {
-		if f.Severity == workflows.SeverityCritical || f.Severity == workflows.SeverityWarning {
+	for _, finding := range findings {
+		if finding.Severity == workflows.SeverityCritical || finding.Severity == workflows.SeverityWarning {
 			hasWarning = true
 			break
 		}
 	}
-
 	if hasWarning {
 		entry.lastStatus = "warning"
 	} else {
 		entry.lastStatus = "healthy"
 	}
-
-	entry.findings = findings
-	for _, f := range findings {
-		s.allFindings = append(s.allFindings, f)
+	entry.findings = append([]AgentFinding(nil), findings...)
+	for _, finding := range findings {
+		s.allFindings = append(s.allFindings, finding)
 		if len(s.allFindings) > s.maxFindings {
 			s.allFindings = s.allFindings[len(s.allFindings)-s.maxFindings:]
 		}
+	}
+	memoryService := s.memoryService
+	s.mu.Unlock()
 
-		// Auto-persist critical anomalies to infrastructure memory.
-		if s.memoryService != nil && f.Severity == workflows.SeverityCritical {
-			srvID := f.ServerID
-			_, _ = s.memoryService.SaveFact(ctx, &srvID, "anomaly", f.Title, f.Details, "agent:"+f.AgentID)
+	// Do not hold the supervisor lock while persistence performs I/O. The run remains
+	// in the WaitGroup, so Stop still waits for critical findings to be persisted.
+	if memoryService != nil {
+		for _, finding := range findings {
+			if finding.Severity == workflows.SeverityCritical {
+				serverID := finding.ServerID
+				_, _ = memoryService.SaveFact(runCtx, &serverID, "anomaly", finding.Title, finding.Details, "agent:"+finding.AgentID)
+			}
 		}
 	}
-
+	s.mu.Lock()
+	entry.running = false
+	entry.runCancel = nil
+	delete(s.activeRuns, agentID)
+	s.mu.Unlock()
 	return findings, nil
+}
+
+func runAgentSafely(ctx context.Context, agentID string, agent Agent) (findings []AgentFinding, err error) {
+	defer func() {
+		if recovered := recover(); recovered != nil {
+			slog.Error("agent panicked",
+				slog.String("agent_id", agentID),
+				slog.Any("panic", recovered),
+				slog.String("stack", string(debug.Stack())))
+			err = fmt.Errorf("agent %s panicked: %v", agentID, recovered)
+			findings = nil
+		}
+	}()
+	return agent.Run(ctx)
 }
 
 // ToggleAgent enables or disables automatic runs for an agent.
@@ -219,21 +317,26 @@ func (s *Supervisor) ToggleAgent(agentID string, enabled bool) error {
 	if !exists {
 		return fmt.Errorf("агент %s не найден", agentID)
 	}
-
 	if entry.enabled == enabled {
 		return nil
 	}
 
 	entry.enabled = enabled
-	if enabled && s.isRunning {
-		s.startAgentLoop(agentID, entry)
-	} else if !enabled && entry.stopChan != nil {
-		close(entry.stopChan)
-		entry.stopChan = nil
+	if enabled && s.isRunning && !s.isStopping {
+		s.startAgentLoopLocked(agentID, entry)
+	} else if !enabled {
+		if entry.stopChan != nil {
+			close(entry.stopChan)
+			entry.stopChan = nil
+		}
+		if entry.running && entry.runCancel != nil {
+			entry.runCancel()
+		}
 		entry.nextRunAt = nil
-		entry.lastStatus = "idle"
+		if !entry.running {
+			entry.lastStatus = "idle"
+		}
 	}
-
 	return nil
 }
 
@@ -255,11 +358,10 @@ func (s *Supervisor) GetStatuses() []AgentStatus {
 			LastStatus:      entry.lastStatus,
 			LastError:       entry.lastError,
 			FindingsCount:   len(entry.findings),
-			RecentFindings:  entry.findings,
+			RecentFindings:  append([]AgentFinding(nil), entry.findings...),
 		}
 		statuses = append(statuses, status)
 	}
-
 	return statuses
 }
 
@@ -271,7 +373,6 @@ func (s *Supervisor) GetFindings(limit int) []AgentFinding {
 	if limit <= 0 || limit > len(s.allFindings) {
 		limit = len(s.allFindings)
 	}
-
 	result := make([]AgentFinding, limit)
 	copy(result, s.allFindings[len(s.allFindings)-limit:])
 	return result
