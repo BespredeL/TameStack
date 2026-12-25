@@ -123,3 +123,43 @@ func TestWebshellRegexPatternCompilesAndMatches(t *testing.T) {
 		t.Errorf("did not expect webshellRegexPattern to match benign PHP")
 	}
 }
+
+func TestIsAllowedQuarantinePath(t *testing.T) {
+	allowed := []string{
+		"/var/tmp/.tamestack_quarantine/file.php",
+		"/var/lib/TameStack/quarantine/server-id/file.php",
+	}
+	for _, p := range allowed {
+		if !isAllowedQuarantinePath(p) {
+			t.Errorf("expected quarantine path %q to be allowed", p)
+		}
+	}
+
+	rejected := []string{
+		"",
+		"relative/file.php",
+		"/var/tmp/.tamestack_quarantine",
+		"/var/tmp/.tamestack_quarantine/../outside.php",
+		"/var/tmp/.tamestack_quarantine-old/file.php",
+		"/var/lib/TameStack/quarantine/../outside.php",
+		"/etc/passwd",
+	}
+	for _, p := range rejected {
+		if isAllowedQuarantinePath(p) {
+			t.Errorf("expected quarantine path %q to be rejected", p)
+		}
+	}
+}
+
+func TestValidateSafeFilePathAllowsDotsInsideNames(t *testing.T) {
+	for _, path := range []string{"/var/www/site/.well-known/acme-challenge", "/var/www/site/release..old.php"} {
+		if err := validateSafeFilePath(path); err != nil {
+			t.Errorf("expected %q to be accepted: %v", path, err)
+		}
+	}
+	for _, path := range []string{"/var/www/site/../etc/passwd", "/var/www/site/./index.php", "relative/file.php", "/etc/ssh/sshd_config"} {
+		if err := validateSafeFilePath(path); err == nil {
+			t.Errorf("expected %q to be rejected", path)
+		}
+	}
+}

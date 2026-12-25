@@ -163,10 +163,10 @@ func (s *Service) GetContainerLogs(ctx context.Context, serverID string, contain
 		return "", err
 	}
 
-	if lines <= 0 {
-		lines = 200
+	cmd, err := buildContainerLogsCommand(containerID, lines)
+	if err != nil {
+		return "", err
 	}
-	cmd := fmt.Sprintf("docker logs --tail %d %s 2>&1", lines, containerID)
 	stdout, _, _, err := s.execCmd(ctx, client, cmd)
 	if err != nil {
 		return "", fmt.Errorf("failed to read container logs: %w", err)
@@ -328,7 +328,10 @@ func (s *Service) ReadComposeFile(ctx context.Context, serverID string, workingD
 		return "", err
 	}
 
-	cmd := fmt.Sprintf("cat %s/compose.yaml 2>/dev/null || cat %s/docker-compose.yml 2>/dev/null", workingDir, workingDir)
+	cmd, err := buildReadComposeFileCommand(workingDir)
+	if err != nil {
+		return "", err
+	}
 	stdout, stderr, code, err := s.execCmd(ctx, client, cmd)
 	if err != nil || code != 0 {
 		return "", fmt.Errorf("failed to read compose file: %s %v", stderr, err)

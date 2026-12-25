@@ -485,6 +485,19 @@ func installPackage(ctx context.Context, client *ssh.SSHClient, family, pkg, uni
 }
 
 // handleCreateSiteTask executes the multi-stage provisioning pipeline for Nginx or Apache.
+// buildDocumentRootPermissionsCommand only changes the DocumentRoot itself,
+// and only when it is empty. Existing application files (especially secrets such
+// as .env) must retain their owner and permissions.
+func buildDocumentRootPermissionsCommand(docRoot string) string {
+	root := ssh.ShellEscape(docRoot)
+	return fmt.Sprintf(`set -eu
+if [ -z "$(ls -A %s 2>/dev/null)" ]; then
+    chown www-data:www-data %s 2>/dev/null || chown apache:apache %s 2>/dev/null || chown nginx:nginx %s
+    chmod 755 %s
+fi
+`, root, root, root, root, root)
+}
+
 func (s *Service) handleCreateSiteTask(ctx context.Context, task *db.TaskRecord, logger tasks.TaskLogger) (string, error) {
 	var in SiteInput
 	if err := json.Unmarshal([]byte(task.Payload), &in); err != nil {
@@ -588,14 +601,13 @@ func (s *Service) handleCreateSiteTask(ctx context.Context, task *db.TaskRecord,
 	logger.Info(fmt.Sprintf("Created DocumentRoot: %s", docRoot))
 
 	logger.SetStep("Configuring filesystem permissions and ownership", 40)
-	root := ssh.ShellEscape(docRoot)
-	chownCmd := fmt.Sprintf("chown -R www-data:www-data %s || chown -R apache:apache %s || chown -R nginx:nginx %s; chmod -R 755 %s", root, root, root, root)
-	if _, chownErr, chownCode, chownExecErr := client.NewCommand(chownCmd).WithSudo().Exec(ctx); chownExecErr != nil || chownCode != 0 {
-		return "", fmt.Errorf("failed to set document root ownership: %s", chownErr)
+	permissionCmd := buildDocumentRootPermissionsCommand(docRoot)
+	if _, permissionErr, permissionCode, permissionExecErr := client.NewCommand(permissionCmd).WithSudo().Exec(ctx); permissionExecErr != nil || permissionCode != 0 {
+		return "", fmt.Errorf("failed to set document root permissions: %s %v", strings.TrimSpace(string(permissionErr)), permissionExecErr)
 	}
 
 	logger.SetStep("Placing default welcome index file", 55)
-	// Ensure checkEmptyCmd runs with sudo and does not overwrite non-empty directories.
+	// Existing non-empty trees are preserved, including ownership and modes.
 	checkEmptyCmd := fmt.Sprintf("[ -z \"$(ls -A %s 2>/dev/null)\" ] && echo 'empty' || echo 'has_files'", ssh.ShellEscape(docRoot))
 	outEmpty, _, _, _ := client.NewCommand(checkEmptyCmd).WithSudo().Exec(ctx)
 	if strings.Contains(string(outEmpty), "empty") {

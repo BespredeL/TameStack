@@ -493,6 +493,30 @@ systemctl reload postfix 2>/dev/null || true`,
 	return fmt.Sprintf("Почтовый ящик %s создан", req.Email), nil
 }
 
+// buildDeleteMailboxScript removes exact mailbox keys from Dovecot and Postfix maps.
+// awk compares the key as data, not as a regular expression.
+func buildDeleteMailboxScript(email string) string {
+	escaped := ssh.ShellEscape(email)
+	return fmt.Sprintf(`set -eu
+touch /etc/dovecot/users /etc/postfix/virtual_mailboxes
+awk -v target=%s 'index($0, target ":") != 1' /etc/dovecot/users > /etc/dovecot/users.tmp
+mv /etc/dovecot/users.tmp /etc/dovecot/users
+awk -v target=%s '$1 != target' /etc/postfix/virtual_mailboxes > /etc/postfix/virtual_mailboxes.tmp
+mv /etc/postfix/virtual_mailboxes.tmp /etc/postfix/virtual_mailboxes
+postmap /etc/postfix/virtual_mailboxes
+systemctl reload postfix`, escaped, escaped)
+}
+
+// buildDeleteAliasScript removes only the alias whose first field exactly matches source.
+func buildDeleteAliasScript(source string) string {
+	return fmt.Sprintf(`set -eu
+touch /etc/postfix/virtual_aliases
+awk -v target=%s '$1 != target' /etc/postfix/virtual_aliases > /etc/postfix/virtual_aliases.tmp
+mv /etc/postfix/virtual_aliases.tmp /etc/postfix/virtual_aliases
+postmap /etc/postfix/virtual_aliases
+systemctl reload postfix`, ssh.ShellEscape(source))
+}
+
 func (s *Service) handleDeleteMailboxTask(ctx context.Context, task *db.TaskRecord, logger tasks.TaskLogger) (string, error) {
 	var req DeleteMailboxRequest
 	if err := json.Unmarshal([]byte(task.Payload), &req); err != nil {
@@ -507,12 +531,7 @@ func (s *Service) handleDeleteMailboxTask(ctx context.Context, task *db.TaskReco
 	}
 
 	logger.SetStep("Удаление ящика из Postfix и Dovecot", 60)
-	script := fmt.Sprintf(`grep -v "^%s:" /etc/dovecot/users > /etc/dovecot/users.tmp 2>/dev/null || true
-mv /etc/dovecot/users.tmp /etc/dovecot/users 2>/dev/null || true
-grep -v "^%s " /etc/postfix/virtual_mailboxes > /etc/postfix/virtual_mailboxes.tmp 2>/dev/null || true
-mv /etc/postfix/virtual_mailboxes.tmp /etc/postfix/virtual_mailboxes 2>/dev/null || true
-postmap /etc/postfix/virtual_mailboxes
-systemctl reload postfix 2>/dev/null || true`, req.Email, req.Email)
+	script := buildDeleteMailboxScript(req.Email)
 	if out, err := s.execCmd(ctx, client, script, true); err != nil {
 		return "", fmt.Errorf("ошибка удаления ящика %s: %w\n%s", req.Email, err, out)
 	}
@@ -565,10 +584,7 @@ func (s *Service) handleDeleteAliasTask(ctx context.Context, task *db.TaskRecord
 	}
 
 	logger.SetStep("Удаление виртуального алиаса", 60)
-	script := fmt.Sprintf(`grep -v "^%s " /etc/postfix/virtual_aliases > /etc/postfix/virtual_aliases.tmp 2>/dev/null || true
-mv /etc/postfix/virtual_aliases.tmp /etc/postfix/virtual_aliases 2>/dev/null || true
-postmap /etc/postfix/virtual_aliases
-systemctl reload postfix 2>/dev/null || true`, req.Source)
+	script := buildDeleteAliasScript(req.Source)
 	if out, err := s.execCmd(ctx, client, script, true); err != nil {
 		return "", fmt.Errorf("ошибка удаления алиаса: %w\n%s", err, out)
 	}

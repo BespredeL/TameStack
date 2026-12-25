@@ -3,6 +3,8 @@
 import (
 	"context"
 	"path/filepath"
+	"strings"
+	"errors"
 	"tamestack/internal/testutil"
 	"testing"
 	"time"
@@ -105,5 +107,24 @@ func TestSSLMetricsAndStorage(t *testing.T) {
 	}
 	if metrics.ValidCount != 1 {
 		t.Fatalf("expected 1 valid, got %d", metrics.ValidCount)
+	}
+}
+
+
+func TestSSLDiscoveryCommandError(t *testing.T) {
+	if err := sslDiscoveryCommandError(0, nil, nil); err != nil {
+		t.Fatalf("successful command returned error: %v", err)
+	}
+
+	if err := sslDiscoveryCommandError(2, []byte("permission denied"), nil); err == nil ||
+		!strings.Contains(err.Error(), "exit 2") ||
+		!strings.Contains(err.Error(), "permission denied") {
+		t.Fatalf("expected exit code and stderr in error, got %v", err)
+	}
+
+	commandErr := context.DeadlineExceeded
+	if err := sslDiscoveryCommandError(255, []byte("connection lost"), commandErr); err == nil ||
+		!errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("expected wrapped SSH command error, got %v", err)
 	}
 }

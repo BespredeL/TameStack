@@ -3,6 +3,7 @@ package webserver
 import (
 	"context"
 	"fmt"
+	"path"
 	"strings"
 	"time"
 
@@ -480,10 +481,34 @@ func (s *Service) GetConfig(ctx context.Context, serverID, remotePath string) (s
 	return string(data), nil
 }
 
-// SaveConfig backs up, saves, tests syntax, and applies changes.
+// validateWebServerConfigPath limits edits to known Nginx/Apache configuration trees.
+func validateWebServerConfigPath(remotePath, webserverType string) error {
+	if err := ssh.ValidateRemotePath(remotePath, false); err != nil {
+		return err
+	}
+	clean := path.Clean(remotePath)
+	allowed := false
+	if webserverType == "nginx" {
+		allowed = strings.HasPrefix(clean, "/etc/nginx/sites-available/") ||
+			strings.HasPrefix(clean, "/etc/nginx/conf.d/")
+	} else {
+		allowed = strings.HasPrefix(clean, "/etc/apache2/sites-available/") ||
+			strings.HasPrefix(clean, "/etc/apache2/conf-available/") ||
+			strings.HasPrefix(clean, "/etc/httpd/conf.d/")
+	}
+	if !allowed {
+		return fmt.Errorf("configuration path is outside the allowed %s directories: %s", webserverType, clean)
+	}
+	return nil
+}
+
+// SaveConfig backs up, atomically installs, validates and reloads a web server configuration.
 func (s *Service) SaveConfig(ctx context.Context, serverID, remotePath, content, webserverType string) error {
 	webserverType, err := normalizeWebServerType(webserverType)
 	if err != nil {
+		return err
+	}
+	if err := validateWebServerConfigPath(remotePath, webserverType); err != nil {
 		return err
 	}
 
@@ -492,27 +517,73 @@ func (s *Service) SaveConfig(ctx context.Context, serverID, remotePath, content,
 		return err
 	}
 
-	backupPath := fmt.Sprintf("%s.bak.%d", remotePath, time.Now().Unix())
-	tmpPath := fmt.Sprintf("/tmp/vhost.test.%d.conf", time.Now().Unix())
+	resolvedOut, resolvedStderr, resolvedCode, resolvedErr := client.NewCommand("readlink -f -- "+ssh.ShellEscape(remotePath)).WithSudo().Exec(ctx)
+	if resolvedErr != nil || resolvedCode != 0 {
+		return fmt.Errorf("failed to resolve configuration path safely: %s %v", strings.TrimSpace(string(resolvedStderr)), resolvedErr)
+	}
+	resolvedPath := strings.TrimSpace(string(resolvedOut))
+	if err := validateWebServerConfigPath(resolvedPath, webserverType); err != nil {
+		return fmt.Errorf("resolved configuration path is not allowed: %w", err)
+	}
+	remotePath = resolvedPath
 
-	_, _, _, _ = client.NewCommand(fmt.Sprintf("cp %s %s 2>/dev/null", ssh.ShellEscape(remotePath), ssh.ShellEscape(backupPath))).WithSudo().Exec(ctx)
+	suffix := fmt.Sprintf("%d", time.Now().UnixNano())
+	backupPath := remotePath + ".tamestack-backup-" + suffix
+	tmpPath := path.Join(path.Dir(remotePath), ".tamestack-new-"+suffix)
 
+	if _, stderr, code, execErr := client.NewCommand("test -f "+ssh.ShellEscape(remotePath)).WithSudo().Exec(ctx); execErr != nil || code != 0 {
+		return fmt.Errorf("configuration file does not exist or is not accessible: %s %v", strings.TrimSpace(string(stderr)), execErr)
+	}
+	if _, stderr, code, execErr := client.NewCommand("cp -p -- "+ssh.ShellEscape(remotePath)+" "+ssh.ShellEscape(backupPath)).WithSudo().Exec(ctx); execErr != nil || code != 0 {
+		return fmt.Errorf("failed to create verified configuration backup: %s %v", strings.TrimSpace(string(stderr)), execErr)
+	}
+
+	cleanupTemp := func() {
+		_, _, _, _ = client.NewCommand("rm -f -- "+ssh.ShellEscape(tmpPath)).WithSudo().Exec(context.WithoutCancel(ctx))
+	}
 	if err := client.WriteFile(ctx, tmpPath, []byte(content), 0644); err != nil {
-		return fmt.Errorf("failed to write temporary file: %w", err)
+		cleanupTemp()
+		_, _, _, _ = client.NewCommand("rm -f -- "+ssh.ShellEscape(backupPath)).WithSudo().Exec(context.WithoutCancel(ctx))
+		return fmt.Errorf("failed to write temporary configuration: %w", err)
 	}
 
-	_, _, _, _ = client.NewCommand(fmt.Sprintf("cp %s %s", ssh.ShellEscape(tmpPath), ssh.ShellEscape(remotePath))).WithSudo().Exec(ctx)
-
-	passed, testOut, _ := s.TestConfig(ctx, serverID, webserverType)
-	if !passed {
-		// Rollback
-		_, _, _, _ = client.NewCommand(fmt.Sprintf("cp %s %s 2>/dev/null || rm -f %s", ssh.ShellEscape(backupPath), ssh.ShellEscape(remotePath), ssh.ShellEscape(remotePath))).WithSudo().Exec(ctx)
-		_ = client.RemovePath(ctx, tmpPath, false)
-		return fmt.Errorf("configuration syntax test failed:\n%s", testOut)
+	if _, stderr, code, execErr := client.NewCommand("mv -f -- "+ssh.ShellEscape(tmpPath)+" "+ssh.ShellEscape(remotePath)).WithSudo().Exec(ctx); execErr != nil || code != 0 {
+		cleanupTemp()
+		return fmt.Errorf("failed to atomically install configuration: %s %v (backup retained at %s)", strings.TrimSpace(string(stderr)), execErr, backupPath)
 	}
 
-	_ = client.RemovePath(ctx, tmpPath, false)
-	return s.ControlService(ctx, serverID, webserverType, "reload")
+	rollback := func() error {
+		_, stderr, code, execErr := client.NewCommand("mv -f -- "+ssh.ShellEscape(backupPath)+" "+ssh.ShellEscape(remotePath)).WithSudo().Exec(context.WithoutCancel(ctx))
+		if execErr != nil || code != 0 {
+			return fmt.Errorf("rollback failed: %s %v; backup retained at %s", strings.TrimSpace(string(stderr)), execErr, backupPath)
+		}
+		return nil
+	}
+
+	passed, testOut, testErr := s.TestConfig(ctx, serverID, webserverType)
+	if testErr != nil || !passed {
+		rollbackErr := rollback()
+		if rollbackErr != nil {
+			return fmt.Errorf("configuration syntax test failed: %s %v; %w", testOut, testErr, rollbackErr)
+		}
+		return fmt.Errorf("configuration syntax test failed; original configuration restored: %s %v", testOut, testErr)
+	}
+
+	if err := s.ControlService(ctx, serverID, webserverType, "reload"); err != nil {
+		rollbackErr := rollback()
+		if rollbackErr != nil {
+			return fmt.Errorf("configuration reload failed: %v; %w", err, rollbackErr)
+		}
+		if restoreReloadErr := s.ControlService(context.WithoutCancel(ctx), serverID, webserverType, "reload"); restoreReloadErr != nil {
+			return fmt.Errorf("configuration reload failed: %v; original configuration was restored but its reload also failed: %w", err, restoreReloadErr)
+		}
+		return fmt.Errorf("configuration reload failed; original configuration restored and reloaded: %w", err)
+	}
+
+	if _, stderr, code, execErr := client.NewCommand("rm -f -- "+ssh.ShellEscape(backupPath)).WithSudo().Exec(ctx); execErr != nil || code != 0 {
+		return fmt.Errorf("configuration applied but backup cleanup failed: %s %v (backup retained at %s)", strings.TrimSpace(string(stderr)), execErr, backupPath)
+	}
+	return nil
 }
 
 // GetTopology scans and returns the web server architecture and PHP runtime topology.

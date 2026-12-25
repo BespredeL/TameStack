@@ -28,3 +28,26 @@ func TestCleanIndexIsNotAFinding(t *testing.T) {
 		t.Fatalf("unchanged index.php must not be flagged: %#v", findings)
 	}
 }
+
+func TestValidateRelativeQuarantinePath(t *testing.T) {
+	valid := []string{"index.php", "nested/file.php", ".well-known/acme-challenge", "release..old.php"}
+	for _, p := range valid {
+		if err := validateRelative(p); err != nil {
+			t.Errorf("expected %q to be accepted: %v", p, err)
+		}
+	}
+	invalid := []string{"", ".", "../secret", "nested/../secret", "/etc/passwd", "nested//file", "nested\\\\file", "nested/file\\nname"}
+	for _, p := range invalid {
+		if err := validateRelative(p); err == nil {
+			t.Errorf("expected %q to be rejected", p)
+		}
+	}
+}
+
+func TestValidateRelativeQuarantineRejectsControlAndBackslash(t *testing.T) {
+	for _, p := range []string{"folder\\\\file.php", "folder\\nfile.php", "folder\\tfile.php"} {
+		if err := validateRelative(p); err == nil {
+			t.Errorf("expected %q to be rejected", p)
+		}
+	}
+}

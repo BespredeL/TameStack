@@ -6,10 +6,31 @@ import (
 
 	"tamestack/internal/provisioning/inventory"
 	"tamestack/internal/provisioning/models"
+	"tamestack/internal/ssh"
 )
 
 // GeneratePlan produces a granular pre-flight execution plan comparing inventory with blueprint.
+func validatePHPInputs(spec models.PHPSpec) error {
+	for _, version := range spec.Versions {
+		if err := ssh.ValidatePHPVersion(version.Version); err != nil {
+			return err
+		}
+		for _, extension := range version.Extensions {
+			if extension == "" {
+				continue
+			}
+			if err := ssh.ValidateToken(extension, "PHP extension"); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
 func GeneratePlan(serverID string, inv *inventory.ServerInventory, bp models.Blueprint) (*models.ProvisioningPlan, error) {
+	if err := validatePHPInputs(bp.PHP); err != nil {
+		return nil, fmt.Errorf("invalid PHP configuration: %w", err)
+	}
 	plan := &models.ProvisioningPlan{
 		ServerID:         serverID,
 		Profile:          bp.Profile,

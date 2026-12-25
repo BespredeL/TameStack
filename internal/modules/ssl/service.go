@@ -19,6 +19,16 @@ import (
 	"github.com/google/uuid"
 )
 
+func sslDiscoveryCommandError(exitCode int, stderr []byte, commandErr error) error {
+	if commandErr != nil {
+		return fmt.Errorf("discover remote SSL certificates (exit %d): %s: %w", exitCode, strings.TrimSpace(string(stderr)), commandErr)
+	}
+	if exitCode != 0 {
+		return fmt.Errorf("discover remote SSL certificates (exit %d): %s", exitCode, strings.TrimSpace(string(stderr)))
+	}
+	return nil
+}
+
 var domainRegex = regexp.MustCompile(`^([a-zA-Z0-9]([a-zA-Z0-9\-]{0,61}[a-zA-Z0-9])?\.)+[a-zA-Z]{2,}$`)
 
 // Service manages SSL certificates and Let's Encrypt automation.
@@ -318,10 +328,16 @@ for c in $(do_sudo find /etc/ssl/certs /etc/ssl/localcerts -maxdepth 2 -type f \
     esac
 done
 `
-	out, _, _, _ := client.NewCommand(script).WithSudo().Exec(ctx)
+	out, stderr, exitCode, commandErr := client.NewCommand(script).WithSudo().Exec(ctx)
+	if err := sslDiscoveryCommandError(exitCode, stderr, commandErr); err != nil {
+		return nil, err
+	}
 	outStr := string(out)
 
-	existingList, _ := s.Database.ListSSLCertificates(ctx, serverID)
+	existingList, err := s.Database.ListSSLCertificates(ctx, serverID)
+	if err != nil {
+		return nil, fmt.Errorf("load existing SSL certificates: %w", err)
+	}
 	existingMap := make(map[string]*db.SSLCertificateRecord)
 	for _, c := range existingList {
 		existingMap[c.PrimaryDomain] = c
@@ -417,7 +433,9 @@ done
 			existing.Status = status
 			existing.SanDomains = sans
 			existing.UpdatedAt = time.Now()
-			_ = s.Database.SaveSSLCertificate(ctx, existing)
+			if err := s.Database.SaveSSLCertificate(ctx, existing); err != nil {
+				return nil, fmt.Errorf("update discovered SSL certificate for %s: %w", domain, err)
+			}
 		} else {
 			now := time.Now()
 			newCert := &db.SSLCertificateRecord{
@@ -436,13 +454,21 @@ done
 				CreatedAt:     now,
 				UpdatedAt:     now,
 			}
-			_ = s.Database.SaveSSLCertificate(ctx, newCert)
+			if err := s.Database.SaveSSLCertificate(ctx, newCert); err != nil {
+				return nil, fmt.Errorf("save discovered SSL certificate for %s: %w", domain, err)
+			}
 		}
 	}
 
 	// Synchronize SSL status for matching sites in database.
-	if sites, err := s.Database.ListSites(ctx, serverID); err == nil {
-		allCerts, _ := s.Database.ListSSLCertificates(ctx, serverID)
+	sites, err := s.Database.ListSites(ctx, serverID)
+	if err != nil {
+		return nil, fmt.Errorf("load sites while synchronizing SSL status: %w", err)
+	}
+	allCerts, err := s.Database.ListSSLCertificates(ctx, serverID)
+	if err != nil {
+		return nil, fmt.Errorf("reload discovered SSL certificates: %w", err)
+	}
 		for _, site := range sites {
 			for _, cert := range allCerts {
 				isMatch := strings.EqualFold(site.Domain, cert.PrimaryDomain)
@@ -461,11 +487,12 @@ done
 					} else {
 						site.SSLProvider = "letsencrypt"
 					}
-					_ = s.Database.SaveSite(ctx, site)
+					if err := s.Database.SaveSite(ctx, site); err != nil {
+						return nil, fmt.Errorf("save SSL status for site %s: %w", site.ID, err)
+					}
 					break
 				}
 			}
-		}
 	}
 
 	return s.Database.ListSSLCertificates(ctx, serverID)
@@ -477,6 +504,10 @@ func (s *Service) handleIssueSSLTask(ctx context.Context, task *db.TaskRecord, l
 	if err := json.Unmarshal([]byte(task.Payload), &in); err != nil {
 		return "", fmt.Errorf("invalid payload: %w", err)
 	}
+	in.PrimaryDomain = strings.TrimSpace(strings.ToLower(in.PrimaryDomain))
+	if !domainRegex.MatchString(in.PrimaryDomain) {
+		return "", fmt.Errorf("invalid primary domain %q", in.PrimaryDomain)
+	}
 
 	logger.SetStep("Connecting to server and checking Certbot installation", 15)
 	client, record, err := s.GetSSHClient(ctx, in.ServerID)
@@ -484,21 +515,26 @@ func (s *Service) handleIssueSSLTask(ctx context.Context, task *db.TaskRecord, l
 		return "", err
 	}
 
-	// Prefer the site's recorded web server; fall back to what is actually running.
+	// Prefer the site's recorded web server and vhost path; fall back to the running server only
+	// when no site metadata is available.
+	var targetSite *db.SiteRecord
+	preferredVHostPath := ""
 	isApacheActive := false
 	resolvedFromSite := false
 	if in.SiteID != "" {
-		if site, err := s.Database.GetSite(ctx, in.SiteID); err == nil && site != nil && site.WebServer != "" {
+		site, siteErr := s.Database.GetSite(ctx, in.SiteID)
+		if siteErr != nil {
+			return "", fmt.Errorf("load site %s before SSL installation: %w", in.SiteID, siteErr)
+		}
+		if site == nil {
+			return "", fmt.Errorf("site %s was not found", in.SiteID)
+		}
+		targetSite = site
+		preferredVHostPath = site.VhostPath
+		if site.WebServer != "" {
 			ws := strings.ToLower(site.WebServer)
 			resolvedFromSite = true
-			switch {
-			case strings.Contains(ws, "nginx") && strings.Contains(ws, "apache"):
-				isApacheActive = false // hybrid: nginx is the public front for certbot
-			case strings.Contains(ws, "apache"):
-				isApacheActive = true
-			default:
-				isApacheActive = false
-			}
+			isApacheActive = strings.Contains(ws, "apache") && !strings.Contains(ws, "nginx")
 		}
 	}
 	if !resolvedFromSite {
@@ -573,16 +609,25 @@ func (s *Service) handleIssueSSLTask(ctx context.Context, task *db.TaskRecord, l
 
 	logger.SetStep("Verifying generated certificate files and expiration", 65)
 	// Read certificate enddate via openssl.
-	outDate, _, codeDate, _ := client.NewCommand(fmt.Sprintf("openssl x509 -enddate -noout -in %s", certPath)).WithSudo().Exec(ctx)
-	var validTo time.Time
-	daysRemaining := 90
-	if codeDate == 0 && strings.Contains(string(outDate), "notAfter=") {
-		// Output format: notAfter=May 12 12:00:00 2026 GMT.
-		dateStr := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(string(outDate)), "notAfter="))
-		if t, err := parseOpenSSLDate(dateStr); err == nil && t != nil {
-			validTo = *t
-			daysRemaining = int(time.Until(validTo).Hours() / 24)
-		}
+	outDate, stderrDate, codeDate, errDate := client.NewCommandWithArgs("openssl", "x509", "-enddate", "-noout", "-in", certPath).WithSudo().Exec(ctx)
+	if errDate != nil {
+		return "", fmt.Errorf("certificate was issued but its validity could not be verified: %w", errDate)
+	}
+	if codeDate != 0 || !strings.Contains(string(outDate), "notAfter=") {
+		return "", fmt.Errorf("certificate was issued but its validity could not be verified (exit %d): %s %s",
+			codeDate, strings.TrimSpace(string(outDate)), strings.TrimSpace(string(stderrDate)))
+	}
+	dateStr := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(string(outDate)), "notAfter="))
+	validTo, err := parseOpenSSLDate(dateStr)
+	if err != nil {
+		return "", fmt.Errorf("certificate was issued but its expiration date is invalid: %q: %w", dateStr, err)
+	}
+	if validTo == nil {
+		return "", fmt.Errorf("certificate was issued but its expiration date is empty")
+	}
+	daysRemaining := int(time.Until(*validTo).Hours() / 24)
+	if daysRemaining < 0 {
+		return "", fmt.Errorf("issued certificate is already expired")
 	}
 
 	now := time.Now()
@@ -596,7 +641,7 @@ func (s *Service) handleIssueSSLTask(ctx context.Context, task *db.TaskRecord, l
 		KeyPath:       keyPath,
 		Issuer:        "Let's Encrypt",
 		ValidFrom:     &now,
-		ValidTo:       &validTo,
+		ValidTo:       validTo,
 		DaysRemaining: daysRemaining,
 		AutoRenew:     in.AutoRenew,
 		Status:        "valid",
@@ -604,115 +649,51 @@ func (s *Service) handleIssueSSLTask(ctx context.Context, task *db.TaskRecord, l
 		UpdatedAt:     now,
 	}
 
-	// Step: Bind to WebServer VirtualHost.
-	if isApacheActive {
-		logger.SetStep("Binding SSL certificate to Apache VirtualHost", 80)
-		apacheConf := fmt.Sprintf("/etc/apache2/sites-available/%s.conf", in.PrimaryDomain)
-		if outCheck, _, _, _ := client.Exec(ctx, fmt.Sprintf("[ -f %s ] && echo 'exists'", apacheConf)); strings.TrimSpace(string(outCheck)) != "exists" {
-			apacheConf = fmt.Sprintf("/etc/httpd/conf.d/%s.conf", in.PrimaryDomain)
-		}
-		vhostData, err := client.ReadFile(ctx, apacheConf)
-		if err == nil {
-			vhostStr := string(vhostData)
-			if !strings.Contains(vhostStr, "SSLCertificateFile") {
-				sslBlock := fmt.Sprintf(`
-<VirtualHost *:443>
-    ServerName %s
-    SSLEngine on
-    SSLCertificateFile %s
-    SSLCertificateKeyFile %s
-</VirtualHost>
-`, in.PrimaryDomain, certPath, keyPath)
-				_ = client.WriteFile(ctx, apacheConf+".pre-ssl", []byte(vhostStr), 0644)
-				_ = client.WriteFile(ctx, apacheConf, []byte(vhostStr+"\n"+sslBlock), 0644)
-				_, _, _, _ = client.NewCommand("apache2ctl configtest 2>/dev/null || apachectl configtest 2>/dev/null || true").WithSudo().Exec(ctx)
-				_, _, _, _ = client.NewCommand("systemctl reload apache2 2>/dev/null || systemctl reload httpd 2>/dev/null || true").WithSudo().Exec(ctx)
-				logger.Info("Apache successfully updated with SSL directives.")
-			}
-		}
-	} else {
-		logger.SetStep("Binding SSL certificate to Nginx VirtualHost", 80)
-		vhostPath := fmt.Sprintf("/etc/nginx/sites-available/%s.conf", in.PrimaryDomain)
-		vhostData, err := client.ReadFile(ctx, vhostPath)
-		if err == nil {
-			vhostStr := string(vhostData)
-			if !strings.Contains(vhostStr, "ssl_certificate") {
-				// Inject SSL configuration block into Nginx server block.
-				sslDirectives := fmt.Sprintf(`
-    listen 443 ssl http2;
-    listen [::]:443 ssl http2;
-    ssl_certificate %s;
-    ssl_certificate_key %s;
-    ssl_protocols TLSv1.2 TLSv1.3;
-    ssl_ciphers HIGH:!aNULL:!MD5;
-`, certPath, keyPath)
-
-				// Replace `listen 80;` with redirect block and HTTPS server block.
-				redirectBlock := fmt.Sprintf(`server {
-    listen 80;
-    listen [::]:80;
-    server_name %s;
-    return 301 https://$host$request_uri;
-}
-`, in.PrimaryDomain)
-
-				// Insert SSL directives inside the existing server block after server_name.
-				idx := strings.Index(vhostStr, "server_name")
-				if idx != -1 {
-					lineEnd := strings.Index(vhostStr[idx:], ";")
-					if lineEnd != -1 {
-						insertPos := idx + lineEnd + 1
-						newVhost := redirectBlock + "\n" + vhostStr[:insertPos] + sslDirectives + vhostStr[insertPos:]
-						// Remove the old listen 80 from the main block.
-						newVhost = strings.Replace(newVhost, "listen 80;\n", "", 1)
-						newVhost = strings.Replace(newVhost, "listen [::]:80;\n", "", 1)
-
-						// Backup and write.
-						_ = client.WriteFile(ctx, vhostPath+".pre-ssl", []byte(vhostStr), 0644)
-						_ = client.WriteFile(ctx, vhostPath, []byte(newVhost), 0644)
-
-						// Validate syntax
-						testOut, _, codeTest, _ := client.NewCommand("nginx -t 2>&1").WithSudo().Exec(ctx)
-						if codeTest == 0 && strings.Contains(string(testOut), "syntax is ok") {
-							_, _, _, _ = client.NewCommand("systemctl reload nginx").WithSudo().Exec(ctx)
-							logger.Info("Nginx successfully updated with HTTPS redirect and SSL certificate.")
-							if in.SiteID != "" {
-								_ = s.Database.UpdateSiteStatus(ctx, in.SiteID, "active")
-							}
-						} else {
-							// Rollback
-							_ = client.WriteFile(ctx, vhostPath, []byte(vhostStr), 0644)
-							logger.Warn(fmt.Sprintf("Nginx SSL test warning, retained HTTP: %s", string(testOut)))
-						}
-					}
-				}
-			}
-		}
+	logger.SetStep("Applying and validating web server SSL configuration", 80)
+	rollback, err := applySSLVHost(ctx, sshSSLVHostRemote{client: client}, isApacheActive, in.PrimaryDomain, certPath, keyPath, preferredVHostPath)
+	if err != nil {
+		return "", fmt.Errorf("certificate was issued but web server SSL configuration failed: %w", err)
 	}
 
-	logger.SetStep("Saving certificate record in database", 95)
+	logger.SetStep("Saving issued certificate record", 92)
 	if err := s.Database.SaveSSLCertificate(ctx, certRecord); err != nil {
-		logger.Warn(fmt.Sprintf("Failed to save certificate record: %v", err))
+		if rollbackErr := rollback(); rollbackErr != nil {
+			return "", fmt.Errorf("save SSL certificate record: %v; web server rollback failed: %w", err, rollbackErr)
+		}
+		return "", fmt.Errorf("save SSL certificate record: %w", err)
 	}
 
-	// Synchronize matching site's SSL status in database.
-	if in.SiteID != "" {
-		if site, err := s.Database.GetSite(ctx, in.SiteID); err == nil && site != nil {
-			site.SSLEnabled = true
-			site.SSLProvider = "letsencrypt"
-			_ = s.Database.SaveSite(ctx, site)
+	// Persist the site's SSL flag only after the vhost has passed configtest/reload and
+	// the certificate record is durable. A failed DB update restores the previous vhost.
+	if targetSite == nil {
+		sites, listErr := s.Database.ListSites(ctx, in.ServerID)
+		if listErr != nil {
+			rollbackErr := rollback()
+			deleteErr := s.Database.DeleteSSLCertificate(ctx, certRecord.ID)
+			if rollbackErr != nil || deleteErr != nil {
+				return "", fmt.Errorf("list sites after SSL install: %v; web server rollback: %v; certificate record cleanup: %v", listErr, rollbackErr, deleteErr)
+			}
+			return "", fmt.Errorf("list sites after SSL install: %w", listErr)
 		}
-	} else if sites, err := s.Database.ListSites(ctx, in.ServerID); err == nil {
 		for _, site := range sites {
 			if strings.EqualFold(site.Domain, in.PrimaryDomain) {
-				site.SSLEnabled = true
-				site.SSLProvider = "letsencrypt"
-				_ = s.Database.SaveSite(ctx, site)
+				targetSite = site
 				break
 			}
 		}
 	}
-
+	if targetSite != nil {
+		targetSite.SSLEnabled = true
+		targetSite.SSLProvider = "letsencrypt"
+		if err := s.Database.SaveSite(ctx, targetSite); err != nil {
+			rollbackErr := rollback()
+			deleteErr := s.Database.DeleteSSLCertificate(ctx, certRecord.ID)
+			if rollbackErr != nil || deleteErr != nil {
+				return "", fmt.Errorf("save site's SSL status: %v; web server rollback: %v; certificate record cleanup: %v", err, rollbackErr, deleteErr)
+			}
+			return "", fmt.Errorf("save site's SSL status: %w", err)
+		}
+	}
 	logger.SetStep("SSL certificate issued successfully", 100)
 	return fmt.Sprintf("SSL certificate successfully issued for %s (Expires in %d days)", in.PrimaryDomain, daysRemaining), nil
 }
