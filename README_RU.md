@@ -8,7 +8,7 @@
 [![Readme RU](https://img.shields.io/badge/README-RU-blue.svg)](README_RU.md)
 [![Readme EN](https://img.shields.io/badge/README-EN-blue.svg)](README.md)
 [![GitHub license](https://img.shields.io/badge/license-GPL--3.0-blue.svg)](LICENSE)
-[![Go](https://img.shields.io/badge/Go-1.23+-00ADD8.svg?logo=go)](https://go.dev)
+[![Go](https://img.shields.io/badge/Go-1.26.0-00ADD8.svg?logo=go)](https://go.dev)
 [![Wails](https://img.shields.io/badge/Wails-v2-DF0000.svg)](https://wails.io)
 [![React](https://img.shields.io/badge/React-18-61DAFB.svg?logo=react)](https://react.dev)
 
@@ -137,7 +137,7 @@ flowchart LR
 ## 🛠 Технологический стек
 
 ### Backend
-- **Go 1.23+**: высокая производительность, строгая типизация и низкое потребление памяти.
+- **Go 1.26.0+**: высокая производительность, строгая типизация и низкое потребление памяти.
 - **Wails v2 (v2.11+)**: нативный Desktop-рантайм без тяжеловесного Electron.
 - **SQLite3 (modernc.org/sqlite)**: pure-Go встраиваемая база данных в WAL-режиме (компиляция без CGO).
 - **golang.org/x/crypto/ssh**: протоколы SSH и SFTP, безопасность known_hosts.
@@ -196,8 +196,8 @@ TameStack/
 
 ### Требования к окружению
 
-- **Go 1.23+**
-- **Node.js 18+** и **npm 9+**
+- **Go 1.26.0+**
+- **Node.js 20.19+ (или 22.12+)** и **npm 9+**
 - **Wails CLI v2.11+**:
   ```bash
   go install github.com/wailsapp/wails/v2/cmd/wails@latest

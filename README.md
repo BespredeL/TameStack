@@ -8,7 +8,7 @@
 [![Readme EN](https://img.shields.io/badge/README-EN-blue.svg)](README.md)
 [![Readme RU](https://img.shields.io/badge/README-RU-blue.svg)](README_RU.md)
 [![GitHub license](https://img.shields.io/badge/license-GPL--3.0-blue.svg)](LICENSE)
-[![Go](https://img.shields.io/badge/Go-1.23+-00ADD8.svg?logo=go)](https://go.dev)
+[![Go](https://img.shields.io/badge/Go-1.26.0-00ADD8.svg?logo=go)](https://go.dev)
 [![Wails](https://img.shields.io/badge/Wails-v2-DF0000.svg)](https://wails.io)
 [![React](https://img.shields.io/badge/React-18-61DAFB.svg?logo=react)](https://react.dev)
 
@@ -137,7 +137,7 @@ flowchart LR
 ## 🛠 Technology Stack
 
 ### Backend
-- **Go 1.23+**: High performance, strict typing, and minimal memory footprint.
+- **Go 1.26.0+**: High performance, strict typing, and minimal memory footprint.
 - **Wails v2 (v2.11+)**: Lightweight native desktop runtime without Electron bloat.
 - **SQLite3 (modernc.org/sqlite)**: Pure-Go embedded database with WAL mode (CGO-free compilation).
 - **golang.org/x/crypto/ssh**: Low-level SSH/SFTP protocol implementation and known_hosts management.
@@ -196,8 +196,8 @@ TameStack/
 
 ### Prerequisites
 
-- **Go 1.23+**
-- **Node.js 18+** & **npm 9+**
+- **Go 1.26.0+**
+- **Node.js 20.19+ (or 22.12+)** & **npm 9+**
 - **Wails CLI v2.11+**:
   ```bash
   go install github.com/wailsapp/wails/v2/cmd/wails@latest
