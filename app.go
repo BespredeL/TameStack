@@ -157,7 +157,11 @@ func (a *App) bootstrapServices(dbPath string) error {
 	}
 
 	// Check if master password was previously configured in vault_settings.
-	hasMasterPass, _ := sqliteDB.GetVaultSetting("has_master_password")
+	hasMasterPass, err := sqliteDB.GetVaultSetting("has_master_password")
+	if err != nil {
+		sqliteDB.Close()
+		return fmt.Errorf("failed to read vault master password state: %w", err)
+	}
 	if hasMasterPass == "true" {
 		vault.SetMasterPasswordConfigured(true)
 	}

@@ -37,3 +37,20 @@ func TestDNSRecordValidationAndRoundTrip(t *testing.T) {
 		t.Errorf("unexpected parsed MX record: %+v", parsed[1])
 	}
 }
+
+func TestBuildRegisterZoneScriptUsesFixedStringGrepAndFailFast(t *testing.T) {
+	script := buildRegisterZoneScript("my.example.com", "/etc/bind/zones/db.my.example.com", "/etc/bind/named.conf.tamestack", "bind9")
+	for _, want := range []string{
+		"set -eu",
+		`grep -qF -- 'zone "my.example.com"' '/etc/bind/named.conf.tamestack'`,
+		"named-checkzone 'my.example.com' '/etc/bind/zones/db.my.example.com'",
+		"named-checkconf",
+	} {
+		if !strings.Contains(script, want) {
+			t.Errorf("register zone script missing %q:\n%s", want, script)
+		}
+	}
+	if strings.Contains(script, `grep -q 'zone "`) {
+		t.Fatalf("register zone script must not use regex grep:\n%s", script)
+	}
+}

@@ -370,6 +370,29 @@ systemctl restart %s`,
 	return "DNS-сервер BIND9 установлен и запущен", nil
 }
 
+func buildRegisterZoneScript(domain, zonePath, tamestackConfPath, serviceName string) string {
+	zoneHeader := ssh.ShellEscape(fmt.Sprintf(`zone "%s"`, domain))
+	return fmt.Sprintf(`set -eu
+named-checkzone %s %s
+touch %s
+if ! grep -qF -- %s %s; then
+    cat >> %s <<'ZONE_EOF'
+zone "%s" {
+    type master;
+    file "%s";
+};
+ZONE_EOF
+fi
+named-checkconf
+systemctl reload %s 2>/dev/null || systemctl restart %s`,
+		ssh.ShellEscape(domain), ssh.ShellEscape(zonePath),
+		ssh.ShellEscape(tamestackConfPath),
+		zoneHeader, ssh.ShellEscape(tamestackConfPath),
+		ssh.ShellEscape(tamestackConfPath),
+		domain, zonePath,
+		ssh.ShellEscape(serviceName), ssh.ShellEscape(serviceName))
+}
+
 func (s *Service) handleCreateZoneTask(ctx context.Context, task *db.TaskRecord, logger tasks.TaskLogger) (string, error) {
 	var req createZoneRequest
 	if err := json.Unmarshal([]byte(task.Payload), &req); err != nil {
@@ -409,24 +432,7 @@ func (s *Service) handleCreateZoneTask(ctx context.Context, task *db.TaskRecord,
 		return "", err
 	}
 
-	script := fmt.Sprintf(`named-checkzone %s %s
-touch %s
-if ! grep -q 'zone "%s"' %s; then
-    cat >> %s <<'ZONE_EOF'
-zone "%s" {
-    type master;
-    file "%s";
-};
-ZONE_EOF
-fi
-named-checkconf
-systemctl reload %s 2>/dev/null || systemctl restart %s`,
-		ssh.ShellEscape(req.Domain), ssh.ShellEscape(zPath),
-		ssh.ShellEscape(bp.tamestack),
-		req.Domain, ssh.ShellEscape(bp.tamestack),
-		ssh.ShellEscape(bp.tamestack),
-		req.Domain, zPath,
-		ssh.ShellEscape(bp.serviceName), ssh.ShellEscape(bp.serviceName))
+	script := buildRegisterZoneScript(req.Domain, zPath, bp.tamestack, bp.serviceName)
 
 	if out, err := s.execCmd(ctx, client, script, true); err != nil {
 		return "", fmt.Errorf("ошибка создания DNS-зоны %s: %w\n%s", req.Domain, err, out)

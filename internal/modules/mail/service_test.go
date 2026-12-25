@@ -67,3 +67,55 @@ func TestDeleteMailScriptsEscapeShellArguments(t *testing.T) {
 		}
 	}
 }
+
+func TestAddDomainScriptUsesExactChecksAndEscaping(t *testing.T) {
+	script := buildAddDomainScript("my.example.com")
+	for _, want := range []string{
+		"set -eu",
+		"grep -qxF -- 'my.example.com' /etc/postfix/virtual_domains",
+		"awk -v target='mail._domainkey.my.example.com'",
+		"awk -v target='*@my.example.com'",
+		"mkdir -p -- '/etc/opendkim/keys/my.example.com'",
+		"chown -R opendkim:opendkim -- '/etc/opendkim/keys/my.example.com'",
+	} {
+		if !strings.Contains(script, want) {
+			t.Errorf("add domain script missing %q:\n%s", want, script)
+		}
+	}
+	if strings.Contains(script, `grep -q "mail._domainkey.`) || strings.Contains(script, `grep -q "*@`) {
+		t.Fatalf("add domain script must not use regex grep:\n%s", script)
+	}
+}
+
+func TestCreateMailboxAndSaveAliasUseExactKeys(t *testing.T) {
+	createScript := buildCreateMailboxScript("a.b@example.com", "example.com", "a.b", "{SHA512-CRYPT}$6$salt$hash")
+	for _, want := range []string{
+		"set -eu",
+		"awk -v target='a.b@example.com' 'index($0, target \":\") != 1'",
+		"awk -v target='a.b@example.com' '$1 != target'",
+		"mkdir -p -- '/var/mail/vhosts/example.com/a.b'",
+		"chown -R vmail:vmail -- '/var/mail/vhosts/example.com'",
+	} {
+		if !strings.Contains(createScript, want) {
+			t.Errorf("create mailbox script missing %q:\n%s", want, createScript)
+		}
+	}
+	if strings.Contains(createScript, "grep -v") {
+		t.Fatalf("create mailbox script must not use regex grep -v:\n%s", createScript)
+	}
+
+	aliasScript := buildSaveAliasScript("a.b@example.com", "dest@example.com")
+	for _, want := range []string{
+		"set -eu",
+		"awk -v target='a.b@example.com' '$1 != target'",
+		"postmap /etc/postfix/virtual_aliases",
+		"systemctl reload postfix",
+	} {
+		if !strings.Contains(aliasScript, want) {
+			t.Errorf("save alias script missing %q:\n%s", want, aliasScript)
+		}
+	}
+	if strings.Contains(aliasScript, "grep -v") {
+		t.Fatalf("save alias script must not use regex grep -v:\n%s", aliasScript)
+	}
+}

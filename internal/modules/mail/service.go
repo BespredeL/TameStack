@@ -396,28 +396,8 @@ func (s *Service) handleAddDomainTask(ctx context.Context, task *db.TaskRecord, 
 		return "", err
 	}
 
-	safeDom := ssh.ShellEscape(req.Domain)
 	logger.SetStep("Добавление домена в Postfix и генерация DKIM-ключа", 50)
-	script := fmt.Sprintf(`touch /etc/postfix/virtual_domains
-if ! grep -qxF %s /etc/postfix/virtual_domains; then
-    echo %s >> /etc/postfix/virtual_domains
-fi
-mkdir -p /etc/opendkim/keys/%s
-if [ ! -f /etc/opendkim/keys/%s/mail.private ]; then
-    opendkim-genkey -b 2048 -d %s -D /etc/opendkim/keys/%s -s mail -v
-fi
-chown -R opendkim:opendkim /etc/opendkim/keys/%s 2>/dev/null || true
-if ! grep -q "mail._domainkey.%s" /etc/opendkim/KeyTable 2>/dev/null; then
-    printf 'mail._domainkey.%s %s:mail:/etc/opendkim/keys/%s/mail.private\n' >> /etc/opendkim/KeyTable
-fi
-if ! grep -q "*@%s" /etc/opendkim/SigningTable 2>/dev/null; then
-    printf '*@%s mail._domainkey.%s\n' >> /etc/opendkim/SigningTable
-fi
-systemctl reload opendkim 2>/dev/null || systemctl restart opendkim 2>/dev/null || true
-systemctl reload postfix 2>/dev/null || systemctl restart postfix`,
-		safeDom, safeDom, req.Domain, req.Domain, safeDom, req.Domain, req.Domain,
-		req.Domain, req.Domain, req.Domain, req.Domain,
-		req.Domain, req.Domain, req.Domain)
+	script := buildAddDomainScript(req.Domain)
 
 	if out, err := s.execCmd(ctx, client, script, true); err != nil {
 		return "", fmt.Errorf("ошибка настройки почтового домена %s: %w\n%s", req.Domain, err, out)
@@ -463,34 +443,77 @@ func (s *Service) handleCreateMailboxTask(ctx context.Context, task *db.TaskReco
 	}
 
 	logger.SetStep("Обновление /etc/dovecot/users и /etc/postfix/virtual_mailboxes", 70)
-	maildir := fmt.Sprintf("%s/%s/", domain, localPart)
-	safeEmail := ssh.ShellEscape(req.Email)
-	userLine := fmt.Sprintf("%s:%s", req.Email, pwHash)
-	mboxLine := fmt.Sprintf("%s %s", req.Email, maildir)
-
-	script := fmt.Sprintf(`touch /etc/dovecot/users /etc/postfix/virtual_mailboxes
-grep -v "^%s:" /etc/dovecot/users > /etc/dovecot/users.tmp || true
-printf '%%s\n' %s >> /etc/dovecot/users.tmp
-mv /etc/dovecot/users.tmp /etc/dovecot/users
-chmod 640 /etc/dovecot/users
-chown root:dovecot /etc/dovecot/users 2>/dev/null || true
-grep -v "^%s " /etc/postfix/virtual_mailboxes > /etc/postfix/virtual_mailboxes.tmp || true
-printf '%%s\n' %s >> /etc/postfix/virtual_mailboxes.tmp
-mv /etc/postfix/virtual_mailboxes.tmp /etc/postfix/virtual_mailboxes
-mkdir -p /var/mail/vhosts/%s/%s
-chown -R vmail:vmail /var/mail/vhosts/%s
-postmap /etc/postfix/virtual_mailboxes
-systemctl reload postfix 2>/dev/null || true`,
-		req.Email, ssh.ShellEscape(userLine),
-		req.Email, ssh.ShellEscape(mboxLine),
-		domain, localPart, domain)
-	_ = safeEmail
+	script := buildCreateMailboxScript(req.Email, domain, localPart, pwHash)
 
 	if out, err := s.execCmd(ctx, client, script, true); err != nil {
 		return "", fmt.Errorf("ошибка создания ящика %s: %w\n%s", req.Email, err, out)
 	}
 	logger.SetStep("Готово", 100)
 	return fmt.Sprintf("Почтовый ящик %s создан", req.Email), nil
+}
+
+// buildAddDomainScript adds a virtual mail domain and OpenDKIM entries using
+// fixed-string checks and shell-escaped arguments.
+func buildAddDomainScript(domain string) string {
+	safeDom := ssh.ShellEscape(domain)
+	safeKeyDir := ssh.ShellEscape("/etc/opendkim/keys/" + domain)
+	safeKeyFile := ssh.ShellEscape("/etc/opendkim/keys/" + domain + "/mail.private")
+	keyEntry := ssh.ShellEscape(fmt.Sprintf("mail._domainkey.%s %s:mail:/etc/opendkim/keys/%s/mail.private", domain, domain, domain))
+	signEntry := ssh.ShellEscape(fmt.Sprintf("*@%s mail._domainkey.%s", domain, domain))
+	keyPrefix := ssh.ShellEscape("mail._domainkey." + domain)
+	signPrefix := ssh.ShellEscape("*@" + domain)
+	return fmt.Sprintf(`set -eu
+touch /etc/postfix/virtual_domains /etc/opendkim/KeyTable /etc/opendkim/SigningTable
+if ! grep -qxF -- %s /etc/postfix/virtual_domains; then
+    printf '%%s\n' %s >> /etc/postfix/virtual_domains
+fi
+mkdir -p -- %s
+if [ ! -f %s ]; then
+    opendkim-genkey -b 2048 -d %s -D %s -s mail -v
+fi
+chown -R opendkim:opendkim -- %s 2>/dev/null || true
+if ! awk -v target=%s '$1 == target { found=1 } END { exit !found }' /etc/opendkim/KeyTable; then
+    printf '%%s\n' %s >> /etc/opendkim/KeyTable
+fi
+if ! awk -v target=%s '$1 == target { found=1 } END { exit !found }' /etc/opendkim/SigningTable; then
+    printf '%%s\n' %s >> /etc/opendkim/SigningTable
+fi
+systemctl reload opendkim 2>/dev/null || systemctl restart opendkim 2>/dev/null || true
+systemctl reload postfix 2>/dev/null || systemctl restart postfix`,
+		safeDom, safeDom,
+		safeKeyDir, safeKeyFile,
+		safeDom, safeKeyDir,
+		safeKeyDir,
+		keyPrefix, keyEntry,
+		signPrefix, signEntry)
+}
+
+// buildCreateMailboxScript upserts a mailbox entry in Dovecot and Postfix maps
+// using exact awk key comparisons and shell-escaped paths.
+func buildCreateMailboxScript(email, domain, localPart, pwHash string) string {
+	safeEmail := ssh.ShellEscape(email)
+	maildir := fmt.Sprintf("%s/%s/", domain, localPart)
+	safeUserLine := ssh.ShellEscape(fmt.Sprintf("%s:%s", email, pwHash))
+	safeMboxLine := ssh.ShellEscape(fmt.Sprintf("%s %s", email, maildir))
+	safeDomainDir := ssh.ShellEscape("/var/mail/vhosts/" + domain)
+	safeMaildirPath := ssh.ShellEscape("/var/mail/vhosts/" + domain + "/" + localPart)
+	return fmt.Sprintf(`set -eu
+touch /etc/dovecot/users /etc/postfix/virtual_mailboxes
+awk -v target=%s 'index($0, target ":") != 1' /etc/dovecot/users > /etc/dovecot/users.tmp
+printf '%%s\n' %s >> /etc/dovecot/users.tmp
+mv /etc/dovecot/users.tmp /etc/dovecot/users
+chmod 640 /etc/dovecot/users
+chown root:dovecot /etc/dovecot/users 2>/dev/null || true
+awk -v target=%s '$1 != target' /etc/postfix/virtual_mailboxes > /etc/postfix/virtual_mailboxes.tmp
+printf '%%s\n' %s >> /etc/postfix/virtual_mailboxes.tmp
+mv /etc/postfix/virtual_mailboxes.tmp /etc/postfix/virtual_mailboxes
+mkdir -p -- %s
+chown -R vmail:vmail -- %s
+postmap /etc/postfix/virtual_mailboxes
+systemctl reload postfix`,
+		safeEmail, safeUserLine,
+		safeEmail, safeMboxLine,
+		safeMaildirPath, safeDomainDir)
 }
 
 // buildDeleteMailboxScript removes exact mailbox keys from Dovecot and Postfix maps.
@@ -556,18 +579,24 @@ func (s *Service) handleSaveAliasTask(ctx context.Context, task *db.TaskRecord, 
 	}
 
 	logger.SetStep("Сохранение виртуального алиаса", 60)
-	line := fmt.Sprintf("%s %s", req.Source, req.Destination)
-	script := fmt.Sprintf(`touch /etc/postfix/virtual_aliases
-grep -v "^%s " /etc/postfix/virtual_aliases > /etc/postfix/virtual_aliases.tmp || true
-printf '%%s\n' %s >> /etc/postfix/virtual_aliases.tmp
-mv /etc/postfix/virtual_aliases.tmp /etc/postfix/virtual_aliases
-postmap /etc/postfix/virtual_aliases
-systemctl reload postfix 2>/dev/null || true`, req.Source, ssh.ShellEscape(line))
+	script := buildSaveAliasScript(req.Source, req.Destination)
 	if out, err := s.execCmd(ctx, client, script, true); err != nil {
 		return "", fmt.Errorf("ошибка сохранения алиаса: %w\n%s", err, out)
 	}
 	logger.SetStep("Готово", 100)
 	return fmt.Sprintf("Алиас %s -> %s сохранён", req.Source, req.Destination), nil
+}
+
+// buildSaveAliasScript upserts an exact alias key in Postfix virtual_aliases.
+func buildSaveAliasScript(source, destination string) string {
+	line := fmt.Sprintf("%s %s", source, destination)
+	return fmt.Sprintf(`set -eu
+touch /etc/postfix/virtual_aliases
+awk -v target=%s '$1 != target' /etc/postfix/virtual_aliases > /etc/postfix/virtual_aliases.tmp
+printf '%%s\n' %s >> /etc/postfix/virtual_aliases.tmp
+mv /etc/postfix/virtual_aliases.tmp /etc/postfix/virtual_aliases
+postmap /etc/postfix/virtual_aliases
+systemctl reload postfix`, ssh.ShellEscape(source), ssh.ShellEscape(line))
 }
 
 func (s *Service) handleDeleteAliasTask(ctx context.Context, task *db.TaskRecord, logger tasks.TaskLogger) (string, error) {

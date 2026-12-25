@@ -191,17 +191,6 @@ func (s *Supervisor) startAgentLoopLocked(id string, entry *agentEntry) {
 	}()
 }
 
-// runScheduledAgent delegates panic handling and lifecycle tracking to TriggerAgent.
-func (s *Supervisor) runScheduledAgent(agentID string) {
-	s.mu.RLock()
-	ctx := s.rootCtx
-	s.mu.RUnlock()
-	if ctx == nil {
-		return
-	}
-	_, _ = s.TriggerAgent(ctx, agentID)
-}
-
 // TriggerAgent executes a single agent run immediately on demand.
 func (s *Supervisor) TriggerAgent(ctx context.Context, agentID string) ([]AgentFinding, error) {
 	s.mu.Lock()

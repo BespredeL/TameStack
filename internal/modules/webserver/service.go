@@ -436,27 +436,27 @@ func (s *Service) ControlService(ctx context.Context, serverID, webserverType, a
 
 	var cmd string
 	if webserverType == "nginx" {
-		cmd = fmt.Sprintf(`ACTION=%q
+		cmd = fmt.Sprintf(`ACTION=%s
 export PATH=$PATH:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 for svc in nginx openresty ea-nginx; do
     if systemctl is-active --quiet "$svc" 2>/dev/null || systemctl list-unit-files "$svc.service" 2>/dev/null | grep -q "$svc"; then
-        systemctl $ACTION "$svc"
+        systemctl "$ACTION" "$svc"
         exit 0
     fi
 done
-systemctl $ACTION nginx 2>/dev/null || service nginx $ACTION 2>/dev/null
-`, action)
+systemctl "$ACTION" nginx 2>/dev/null || service nginx "$ACTION" 2>/dev/null
+`, ssh.ShellEscape(action))
 	} else {
-		cmd = fmt.Sprintf(`ACTION=%q
+		cmd = fmt.Sprintf(`ACTION=%s
 export PATH=$PATH:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 for svc in apache2 httpd apache; do
     if systemctl is-active --quiet "$svc" 2>/dev/null || systemctl list-unit-files "$svc.service" 2>/dev/null | grep -q "$svc"; then
-        systemctl $ACTION "$svc"
+        systemctl "$ACTION" "$svc"
         exit 0
     fi
 done
-systemctl $ACTION apache2 2>/dev/null || systemctl $ACTION httpd 2>/dev/null || service apache2 $ACTION 2>/dev/null || service httpd $ACTION 2>/dev/null
-`, action)
+systemctl "$ACTION" apache2 2>/dev/null || systemctl "$ACTION" httpd 2>/dev/null || service apache2 "$ACTION" 2>/dev/null || service httpd "$ACTION" 2>/dev/null
+`, ssh.ShellEscape(action))
 	}
 
 	out, stderr, code, err := client.NewCommand(cmd).WithSudo().Exec(ctx)
