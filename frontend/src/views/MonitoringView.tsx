@@ -21,6 +21,7 @@ import {
   CheckEndpoint,
   ListSites,
 } from '../../wailsjs/go/main/App';
+import { db, security } from '../../wailsjs/go/models';
 import {
   ResponsiveContainer,
   LineChart,
@@ -52,7 +53,7 @@ export const MonitoringView: React.FC<MonitoringViewProps> = ({
   const { maskDomain, registerDomains } = usePrivacy();
 
   // Realtime system metrics
-  const [metrics, setMetrics] = useState<any>(null);
+  const [metrics, setMetrics] = useState<security.RealtimeSystemMetrics | null>(null);
   const [historyHours, setHistoryHours] = useState<number>(24);
   const [metricsHistory, setMetricsHistory] = useState<
     Array<{
@@ -67,13 +68,13 @@ export const MonitoringView: React.FC<MonitoringViewProps> = ({
   const [isMetricsLoading, setIsMetricsLoading] = useState(false);
 
   // Sites monitoring
-  const [serverSites, setServerSites] = useState<any[]>([]);
-  const [siteChecks, setSiteChecks] = useState<Record<string, any>>({});
+  const [serverSites, setServerSites] = useState<db.SiteRecord[]>([]);
+  const [siteChecks, setSiteChecks] = useState<Record<string, security.SiteEndpointCheck>>({});
   const [customUrl, setCustomUrl] = useState('');
   const [isCheckingUrl, setIsCheckingUrl] = useState(false);
 
   const [error, setError] = useState<string | null>(null);
-  const liveIntervalRef = useRef<any>(null);
+  const liveIntervalRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const serverRef = useRef(selectedServerId);
   serverRef.current = selectedServerId;
   const hasMetricsRef = useRef(false);
@@ -90,7 +91,7 @@ export const MonitoringView: React.FC<MonitoringViewProps> = ({
         if (cancelled) return;
         const list = sites || [];
         setServerSites(list);
-        registerDomains(list.map((s: any) => s.domain).filter(Boolean));
+        registerDomains(list.map((s) => s.domain).filter(Boolean));
       })
       .catch((err) => {
         if (!cancelled) console.error('Failed to list sites:', err);
@@ -406,7 +407,7 @@ export const MonitoringView: React.FC<MonitoringViewProps> = ({
           <div>
             <h3 className="text-base font-semibold text-slate-100 flex items-center gap-2">
               <Activity className="w-5 h-5 text-indigo-400" />
-              CPU / RAM / Disk History
+              {t('metricsHistory.title')}
             </h3>
           </div>
           <div className="flex items-center gap-1.5">
@@ -443,7 +444,7 @@ export const MonitoringView: React.FC<MonitoringViewProps> = ({
         </div>
         {metricsHistory.length < 2 ? (
           <div className="py-8 text-center text-xs text-slate-400">
-            Collecting telemetry points...
+            {t('metricsHistory.collecting')}
           </div>
         ) : (
           <div className="h-60 w-full">

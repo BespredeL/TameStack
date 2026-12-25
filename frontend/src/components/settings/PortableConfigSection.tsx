@@ -14,8 +14,7 @@ interface PortableConfigSectionProps {
 }
 
 export const PortableConfigSection: React.FC<PortableConfigSectionProps> = ({ onDataChanged }) => {
-  const { language } = useTranslation();
-  const isRu = language !== 'en';
+  const { t } = useTranslation();
 
   const [password, setPassword] = useState('');
   const [retentionDays, setRetentionDays] = useState(30);
@@ -25,7 +24,7 @@ export const PortableConfigSection: React.FC<PortableConfigSectionProps> = ({ on
 
   const handleExport = async () => {
     if (!password.trim()) {
-      setError(isRu ? 'Введите пароль для шифрования файла экспорта.' : 'Enter a passphrase to encrypt the export file.');
+      setError(t('portableConfig.exportPassRequired'));
       return;
     }
     setBusy('export');
@@ -34,7 +33,7 @@ export const PortableConfigSection: React.FC<PortableConfigSectionProps> = ({ on
     try {
       const path = await ExportEncryptedConfig(password);
       if (path) {
-        setNotice(isRu ? `Конфигурация сохранена: ${path}` : `Configuration exported to: ${path}`);
+        setNotice(t('portableConfig.exportedTo', { path }));
       }
     } catch (err) {
       setError(getErrorMessage(err));
@@ -45,7 +44,7 @@ export const PortableConfigSection: React.FC<PortableConfigSectionProps> = ({ on
 
   const handleImport = async () => {
     if (!password.trim()) {
-      setError(isRu ? 'Введите пароль для расшифровки файла.' : 'Enter the passphrase to decrypt the import file.');
+      setError(t('portableConfig.importPassRequired'));
       return;
     }
     setBusy('import');
@@ -54,7 +53,7 @@ export const PortableConfigSection: React.FC<PortableConfigSectionProps> = ({ on
     try {
       const count = await ImportEncryptedConfig(password);
       if (count > 0) {
-        setNotice(isRu ? `Импортировано записей: ${count}` : `Imported records: ${count}`);
+        setNotice(t('portableConfig.importedCount', { count }));
         onDataChanged?.();
       }
     } catch (err) {
@@ -71,9 +70,13 @@ export const PortableConfigSection: React.FC<PortableConfigSectionProps> = ({ on
     try {
       const res = await PruneOldData(retentionDays);
       setNotice(
-        isRu
-          ? `Удалено: задач ${res.tasks_deleted}, логов ${res.task_logs_deleted}, AI-аудит ${res.ai_audits_deleted}, сканов ${res.scan_history_deleted}, метрик ${res.metrics_deleted}`
-          : `Pruned: ${res.tasks_deleted} tasks, ${res.task_logs_deleted} logs, ${res.ai_audits_deleted} AI audits, ${res.scan_history_deleted} scans, ${res.metrics_deleted} metrics`
+        t('portableConfig.prunedSummary', {
+          tasks: res.tasks_deleted,
+          logs: res.task_logs_deleted,
+          audits: res.ai_audits_deleted,
+          scans: res.scan_history_deleted,
+          metrics: res.metrics_deleted,
+        })
       );
       onDataChanged?.();
     } catch (err) {
@@ -91,12 +94,10 @@ export const PortableConfigSection: React.FC<PortableConfigSectionProps> = ({ on
         </div>
         <div>
           <h3 className="text-sm font-bold text-white">
-            {isRu ? 'Перенос конфигурации и очистка истории' : 'Portable Config & History Retention'}
+            {t('portableConfig.title')}
           </h3>
           <p className="text-xs text-slate-400 mt-0.5">
-            {isRu
-              ? 'Зашифрованный экспорт/импорт (AES-256-GCM) метаданных серверов, настроек AI и памяти, а также очистка старых записей.'
-              : 'AES-256-GCM encrypted export/import of server metadata, AI settings and memory, plus pruning of old historical records.'}
+            {t('portableConfig.subtitle')}
           </p>
         </div>
       </div>
@@ -104,7 +105,7 @@ export const PortableConfigSection: React.FC<PortableConfigSectionProps> = ({ on
       <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
         <div className="space-y-3 p-4 rounded-xl bg-slate-900/50 border border-slate-800">
           <label className="block text-xs font-semibold text-slate-300">
-            {isRu ? 'Пароль архива (.tsexp)' : 'Archive Passphrase (.tsexp)'}
+            {t('portableConfig.passphraseLabel')}
           </label>
           <Input
             type="password"
@@ -122,7 +123,7 @@ export const PortableConfigSection: React.FC<PortableConfigSectionProps> = ({ on
               onClick={handleExport}
               icon={<Download className="w-3.5 h-3.5" />}
             >
-              {isRu ? 'Экспорт' : 'Export'}
+              {t('portableConfig.exportBtn')}
             </Button>
             <Button
               variant="secondary"
@@ -132,14 +133,14 @@ export const PortableConfigSection: React.FC<PortableConfigSectionProps> = ({ on
               onClick={handleImport}
               icon={<Upload className="w-3.5 h-3.5" />}
             >
-              {isRu ? 'Импорт' : 'Import'}
+              {t('portableConfig.importBtn')}
             </Button>
           </div>
         </div>
 
         <div className="space-y-3 p-4 rounded-xl bg-slate-900/50 border border-slate-800">
           <label className="block text-xs font-semibold text-slate-300">
-            {isRu ? 'Хранить историю (дней)' : 'Retention Window (days)'}
+            {t('portableConfig.retentionLabel')}
           </label>
           <Input
             type="number"
@@ -157,7 +158,7 @@ export const PortableConfigSection: React.FC<PortableConfigSectionProps> = ({ on
             onClick={handlePrune}
             icon={<Trash2 className="w-3.5 h-3.5" />}
           >
-            {isRu ? 'Очистить старые записи' : 'Prune Old Records'}
+            {t('portableConfig.pruneBtn')}
           </Button>
         </div>
       </div>

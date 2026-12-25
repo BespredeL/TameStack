@@ -43,6 +43,8 @@ import { InstallFirewallModal } from '../components/InstallFirewallModal';
 import { EventsOn } from '../../wailsjs/runtime/runtime';
 import { BanIPModal } from '../components/BanIPModal';
 import { ConfigureFail2banJailModal } from '../components/security/ConfigureFail2banJailModal';
+import { SecurityFirewallTab } from '../components/security/SecurityFirewallTab';
+import { SecurityAuditTab } from '../components/security/SecurityAuditTab';
 import { FileSecurityScanner } from '../components/security/FileSecurityScanner';
 import { NoServersEmptyState } from '../components/NoServersEmptyState';
 import { LoadingState } from '../components/LoadingState';
@@ -498,223 +500,22 @@ export const SecurityView: React.FC<SecurityViewProps> = ({
 
       {/* TAB 1: FIREWALL */}
       {activeTab === 'firewall' && (
-        isFirewallLoading && !firewallStatus ? (
-          <LoadingState
-            type="cards"
-            title={t('security.pollFirewallTitle')}
-            subtitle={t('security.pollFirewallSubtitle', { server: currentServer?.name || '' })}
-          />
-        ) : firewallStatus?.type === 'none' ? (
-          <div className="bg-surface-850 border border-amber-500/20 rounded-xl p-8 text-center space-y-4 shadow-sm">
-            <div className="w-16 h-16 rounded-2xl bg-amber-500/10 border border-amber-500/20 flex items-center justify-center text-amber-400 mx-auto">
-              <ShieldAlert className="w-8 h-8" />
-            </div>
-            <h3 className="text-lg font-bold text-slate-100">{t('security.firewallNotInstalledTitle')}</h3>
-            <p className="text-sm text-slate-400 max-w-lg mx-auto">
-              {t('security.firewallNotInstalledDesc')}
-            </p>
-            <button
-              onClick={() => setIsInstallFirewallOpen(true)}
-              className="inline-flex items-center gap-2 px-5 py-2.5 bg-emerald-600 hover:bg-emerald-500 text-white rounded-lg text-sm font-medium transition shadow-lg shadow-emerald-900/20"
-            >
-              <Download className="w-4 h-4" />
-              {t('security.installFirewallBtn')}
-            </button>
-          </div>
-        ) : (
-          <div className="space-y-6">
-            {/* Status Bar */}
-          <div className="bg-surface-850 border border-slate-800 rounded-2xl p-5 flex flex-col md:flex-row md:items-center justify-between gap-4 shadow-sm">
-            <div className="flex items-center gap-4">
-              <div
-                className={`w-12 h-12 rounded-xl flex items-center justify-center ${
-                  firewallStatus?.is_active
-                    ? 'bg-emerald-500/10 text-emerald-400 border border-emerald-500/20'
-                    : 'bg-rose-500/10 text-rose-400 border border-rose-500/20'
-                }`}
-              >
-                {firewallStatus?.is_active ? (
-                  <ShieldCheck className="w-6 h-6" />
-                ) : (
-                  <ShieldAlert className="w-6 h-6" />
-                )}
-              </div>
-              <div>
-                <div className="flex items-center gap-2">
-                  <h3 className="text-base font-semibold text-slate-100">
-                    {t('security.firewallStatusLabel', { type: firewallStatus?.type?.toUpperCase() || 'UFW' })}
-                  </h3>
-                  <span
-                    className={`px-2 py-0.5 text-xs font-medium rounded-full ${
-                      firewallStatus?.is_active
-                        ? 'bg-emerald-500/20 text-emerald-300'
-                        : 'bg-rose-500/20 text-rose-300'
-                    }`}
-                  >
-                    {firewallStatus?.is_active ? t('security.active') : t('security.inactive')}
-                  </span>
-                </div>
-                <p className="text-xs text-slate-400 mt-0.5">
-                  {t('security.defaultIncoming')}{' '}
-                  <strong className="text-slate-200">{firewallStatus?.default_incoming || 'deny'}</strong> | {t('security.defaultOutgoing')}{' '}
-                  <strong className="text-slate-200">{firewallStatus?.default_outgoing || 'allow'}</strong>
-                </p>
-              </div>
-            </div>
-
-            <div className="flex items-center gap-3">
-              {firewallStatus?.is_active ? (
-                <button
-                  onClick={() => handleToggleFirewall(false)}
-                  className="flex items-center gap-2 px-4 py-2 bg-rose-500/10 hover:bg-rose-500/20 border border-rose-500/30 text-rose-300 text-xs font-medium rounded-lg transition"
-                >
-                  <Unlock className="w-4 h-4" />
-                  {t('security.disableFirewallBtn')}
-                </button>
-              ) : (
-                <button
-                  onClick={() => handleToggleFirewall(true)}
-                  className="flex items-center gap-2 px-4 py-2 bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-medium rounded-lg transition shadow-lg shadow-emerald-900/20"
-                >
-                  <Lock className="w-4 h-4" />
-                  {t('security.enableFirewallBtn')}
-                </button>
-              )}
-
-              <button
-                onClick={() => {
-                  setEditingRule(null);
-                  setIsAddRuleOpen(true);
-                }}
-                className="flex items-center gap-2 px-4 py-2 bg-slate-800 hover:bg-slate-700 text-slate-100 text-xs font-medium rounded-lg border border-slate-700/60 transition"
-              >
-                <Plus className="w-4 h-4 text-emerald-400" />
-                {t('security.addRule')}
-              </button>
-            </div>
-          </div>
-
-          {/* Rules Table */}
-          <div className="bg-surface-850 border border-slate-800 rounded-2xl overflow-hidden shadow-sm">
-            <div className="px-6 py-4 border-b border-slate-800 flex items-center justify-between">
-              <div>
-                <h4 className="text-sm font-semibold text-slate-200">{t('security.rulesTableTitle')}</h4>
-                <p className="text-xs text-slate-400">
-                  {t('security.totalRules')}{' '}
-                  <span className="font-semibold text-slate-200">
-                    {firewallStatus?.rules?.length || 0}
-                  </span>
-                </p>
-              </div>
-            </div>
-
-            {isFirewallLoading ? (
-              <div className="p-12 text-center text-slate-400 flex flex-col items-center justify-center gap-3">
-                <RefreshCw className="w-6 h-6 animate-spin text-emerald-400" />
-                <span className="text-sm">{t('security.readingConfig')}</span>
-              </div>
-            ) : !firewallStatus?.rules || firewallStatus.rules.length === 0 ? (
-              <div className="p-12 text-center text-slate-400">
-                <Shield className="w-10 h-10 mx-auto text-slate-500 mb-2 opacity-50" />
-                <p className="text-sm">{t('security.noRulesYet')}</p>
-                <p className="text-xs text-slate-500 mt-1">
-                  {t('security.noRulesHint')}
-                </p>
-              </div>
-            ) : (
-              <div className="overflow-x-auto">
-                <table className="w-full text-left text-xs">
-                  <thead className="bg-slate-900/60 text-slate-400 border-b border-slate-800">
-                    <tr>
-                      <th className="py-3 px-4 font-medium">#</th>
-                      <th className="py-3 px-4 font-medium">{t('security.colPort')}</th>
-                      <th className="py-3 px-4 font-medium">{t('security.colProto')}</th>
-                      <th className="py-3 px-4 font-medium">{t('security.colAction')}</th>
-                      <th className="py-3 px-4 font-medium">{t('security.colFrom')}</th>
-                      <th className="py-3 px-4 font-medium">{t('security.colDirection')}</th>
-                      <th className="py-3 px-4 font-medium">{t('security.colComment')}</th>
-                      <th className="py-3 px-4 font-medium text-right">{t('security.colActions')}</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-slate-800/60">
-                    {firewallStatus.rules.map((rule: any, idx: number) => {
-                      const isSSHPort =
-                        rule.port === String(currentServer?.port) ||
-                        (currentServer?.port === 0 && rule.port === '22');
-
-                      return (
-                        <tr key={idx} className="hover:bg-slate-800/40 transition">
-                          <td className="py-3 px-4 font-mono text-slate-400">
-                            {rule.number || idx + 1}
-                          </td>
-                          <td className="py-3 px-4 font-mono font-medium text-slate-200">
-                            <span className="flex items-center gap-2">
-                              {rule.port}
-                              {isSSHPort && (
-                                <span className="px-1.5 py-0.5 text-[10px] bg-blue-500/20 text-blue-300 rounded font-sans">
-                                  SSH
-                                </span>
-                              )}
-                            </span>
-                          </td>
-                          <td className="py-3 px-4 text-slate-300 uppercase font-mono">
-                            {rule.protocol || 'any'}
-                          </td>
-                          <td className="py-3 px-4">
-                            <span
-                              className={`px-2 py-0.5 rounded text-[11px] font-semibold ${
-                                rule.action === 'ALLOW'
-                                  ? 'bg-emerald-500/20 text-emerald-300'
-                                  : rule.action === 'LIMIT'
-                                  ? 'bg-amber-500/20 text-amber-300'
-                                  : 'bg-rose-500/20 text-rose-300'
-                              }`}
-                            >
-                              {rule.action}
-                            </span>
-                          </td>
-                          <td className="py-3 px-4 text-slate-300 font-mono">
-                            {rule.from_ip || t('security.sourceAnywhere')}
-                          </td>
-                          <td className="py-3 px-4 text-slate-400 uppercase">
-                            {rule.direction || 'IN'}
-                          </td>
-                          <td className="py-3 px-4 text-slate-400 italic">
-                            {rule.comment || '—'}
-                          </td>
-                          <td className="py-3 px-4 text-right">
-                            <div className="flex items-center justify-end gap-1">
-                              <button
-                                onClick={() => {
-                                  setEditingRule(rule);
-                                  setIsAddRuleOpen(true);
-                                }}
-                                className="p-1 text-slate-400 hover:text-indigo-400 hover:bg-indigo-500/10 rounded transition"
-                                title={t('security.editRuleTooltip')}
-                              >
-                                <Pencil className="w-4 h-4" />
-                              </button>
-                              <button
-                                onClick={() =>
-                                  handleDeleteRule(rule.number, rule.port, rule.protocol)
-                                }
-                                className="p-1 text-slate-400 hover:text-rose-400 hover:bg-rose-500/10 rounded transition"
-                                title={t('security.deleteRuleTooltip')}
-                              >
-                                <Trash2 className="w-4 h-4" />
-                              </button>
-                            </div>
-                          </td>
-                        </tr>
-                      );
-                    })}
-                  </tbody>
-                </table>
-              </div>
-            )}
-          </div>
-        </div>
-        )
+        <SecurityFirewallTab
+          currentServer={currentServer}
+          firewallStatus={firewallStatus}
+          isFirewallLoading={isFirewallLoading}
+          onOpenInstallFirewall={() => setIsInstallFirewallOpen(true)}
+          onToggleFirewall={handleToggleFirewall}
+          onAddRule={() => {
+            setEditingRule(null);
+            setIsAddRuleOpen(true);
+          }}
+          onEditRule={(rule) => {
+            setEditingRule(rule);
+            setIsAddRuleOpen(true);
+          }}
+          onDeleteRule={handleDeleteRule}
+        />
       )}
 
       {/* TAB 2: FAIL2BAN */}
@@ -1020,162 +821,14 @@ export const SecurityView: React.FC<SecurityViewProps> = ({
 
       {/* TAB 3: SECURITY AUDIT & HARDENING */}
       {activeTab === 'audit' && (
-        <div className="space-y-6">
-          {isAuditLoading ? (
-            <LoadingState
-              type="table"
-              title={t('security.auditTitle')}
-              subtitle={t('security.auditSubtitle', { server: currentServer?.name || '' })}
-            />
-          ) : !auditReport ? (
-            <div className="bg-surface-850 border border-slate-800 rounded-2xl p-8 text-center space-y-4 shadow-sm">
-              <Zap className="w-12 h-12 mx-auto text-emerald-400" />
-              <h3 className="text-lg font-bold text-slate-100">{t('security.noAuditYetTitle')}</h3>
-              <button
-                onClick={loadAudit}
-                className="px-5 py-2.5 bg-emerald-600 hover:bg-emerald-500 text-white rounded-lg text-sm font-medium transition shadow-lg shadow-emerald-900/20"
-              >
-                {t('security.runAuditBtn')}
-              </button>
-            </div>
-          ) : (
-            <div className="space-y-6">
-              {/* Score Bar */}
-              <div className="bg-surface-850 border border-slate-800 rounded-2xl p-6 flex flex-col md:flex-row md:items-center justify-between gap-6 shadow-sm">
-                <div className="flex items-center gap-5">
-                  <div
-                    className={`w-20 h-20 rounded-2xl flex flex-col items-center justify-center border font-bold ${
-                      auditReport.score >= 80
-                        ? 'bg-emerald-500/10 text-emerald-400 border-emerald-500/30'
-                        : auditReport.score >= 50
-                        ? 'bg-amber-500/10 text-amber-400 border-amber-500/30'
-                        : 'bg-rose-500/10 text-rose-400 border-rose-500/30'
-                    }`}
-                  >
-                    <span className="text-2xl">{auditReport.score}%</span>
-                    <span className="text-[10px] font-normal tracking-wide uppercase">{t('security.ratingLabel')}</span>
-                  </div>
-                  <div>
-                    <h3 className="text-lg font-bold text-slate-100">
-                      {t('security.ratingLabel')}: {auditReport.score >= 80 ? t('security.protectionHigh') : auditReport.score >= 50 ? t('security.protectionMedium') : t('security.protectionCritical')}
-                    </h3>
-                    <p className="text-xs text-slate-400 mt-1 max-w-lg">
-                      {t('security.protectionDesc')}
-                    </p>
-                  </div>
-                </div>
-
-                <button
-                  onClick={loadAudit}
-                  className="px-4 py-2 bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700/60 text-xs font-medium rounded-lg transition shrink-0"
-                >
-                  {t('security.recheckBtn')}
-                </button>
-              </div>
-
-              {/* Checklist */}
-              <div className="space-y-3">
-                <h4 className="text-sm font-semibold text-slate-200">
-                  {t('security.checkResults', { count: auditReport.checks?.length || 0 })}
-                </h4>
-
-                <div className="grid grid-cols-1 gap-3">
-                  {auditReport.checks?.map((chk: any) => {
-                    const localized = localizeAuditCheck(chk, t);
-                    return (
-                      <div
-                        key={chk.key}
-                        className="bg-surface-850 border border-slate-800 hover:border-slate-700 rounded-xl p-4 flex flex-col md:flex-row md:items-center justify-between gap-4 shadow-sm transition-all"
-                      >
-                        <div className="flex items-start gap-3.5">
-                          <div className="mt-0.5">
-                            {chk.status === 'pass' ? (
-                              <CheckCircle2 className="w-5 h-5 text-emerald-400" />
-                            ) : chk.status === 'warning' ? (
-                              <AlertTriangle className="w-5 h-5 text-amber-400" />
-                            ) : (
-                              <XCircle className="w-5 h-5 text-rose-400" />
-                            )}
-                          </div>
-                          <div>
-                            <h5 className="text-sm font-medium text-slate-200">{localized.title}</h5>
-                            <p className="text-xs text-slate-400 mt-0.5">{localized.details}</p>
-                            {localized.recommendation && (
-                              <p className="text-xs text-emerald-400/90 mt-1 font-mono">
-                                {t('security.tipPrefix')} {localized.recommendation}
-                              </p>
-                            )}
-                          </div>
-                        </div>
-
-                        {chk.can_auto_fix && chk.status !== 'pass' && (
-                          <button
-                            onClick={() => handleApplyFix(chk.key)}
-                            className="flex items-center gap-1.5 px-3 py-1.5 bg-emerald-600 hover:bg-emerald-500 text-white rounded-lg text-xs font-medium transition shadow-md shrink-0"
-                          >
-                            <Zap className="w-3.5 h-3.5" />
-                            {t('security.fix1Click')}
-                          </button>
-                        )}
-                      </div>
-                    );
-                  })}
-                </div>
-              </div>
-
-              {/* Listening Ports Table */}
-              <div className="bg-surface-850 border border-slate-800 rounded-2xl overflow-hidden shadow-sm mt-6">
-                <div className="px-6 py-4 border-b border-slate-800">
-                  <h4 className="text-sm font-semibold text-slate-200">
-                    {t('security.listeningPortsTitle')}
-                  </h4>
-                  <p className="text-xs text-slate-400">
-                    {t('security.listeningPortsDesc')}
-                  </p>
-                </div>
-
-                <div className="overflow-x-auto">
-                  <table className="w-full text-left text-xs">
-                    <thead className="bg-slate-900/60 text-slate-400 border-b border-slate-800">
-                      <tr>
-                        <th className="py-3 px-4 font-medium">{t('security.colProto')}</th>
-                        <th className="py-3 px-4 font-medium">{t('security.colListeningPort')}</th>
-                        <th className="py-3 px-4 font-medium">{t('security.colLocalAddress')}</th>
-                        <th className="py-3 px-4 font-medium">{t('security.colProcess')}</th>
-                        <th className="py-3 px-4 font-medium">PID</th>
-                        <th className="py-3 px-4 font-medium">{t('security.colExposure')}</th>
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-slate-800/60 font-mono">
-                      {auditReport.listening_ports?.map((p: any, idx: number) => (
-                        <tr key={idx} className="hover:bg-slate-800/40 transition">
-                          <td className="py-2.5 px-4 uppercase text-slate-400">{p.protocol}</td>
-                          <td className="py-2.5 px-4 font-bold text-slate-200">{p.port}</td>
-                          <td className="py-2.5 px-4 text-slate-300">{p.local_address}</td>
-                          <td className="py-2.5 px-4 text-emerald-400 font-sans font-medium">
-                            {p.process}
-                          </td>
-                          <td className="py-2.5 px-4 text-slate-400">{p.pid}</td>
-                          <td className="py-2.5 px-4 font-sans">
-                            {p.is_public ? (
-                              <span className="px-2 py-0.5 rounded text-[11px] bg-rose-500/20 text-rose-300 font-medium">
-                                {t('security.publicExposure')}
-                              </span>
-                            ) : (
-                              <span className="px-2 py-0.5 rounded text-[11px] bg-slate-700 text-slate-300 font-medium">
-                                {t('security.localExposure')}
-                              </span>
-                            )}
-                          </td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
-              </div>
-            </div>
-          )}
-        </div>
+        <SecurityAuditTab
+          currentServer={currentServer}
+          auditReport={auditReport}
+          isAuditLoading={isAuditLoading}
+          onLoadAudit={loadAudit}
+          onApplyFix={handleApplyFix}
+          localizeAuditCheck={localizeAuditCheck}
+        />
       )}
 
       {/* TAB 4: FILE SECURITY & WEBSHELL SCANNER */}

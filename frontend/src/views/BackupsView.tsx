@@ -422,8 +422,8 @@ export const BackupsView: React.FC<BackupsViewProps> = ({
                         variant="ghost"
                         size="icon-sm"
                         onClick={() => setTransferTarget(b)}
-                        title="Transfer via SFTP"
-                        aria-label="Transfer via SFTP"
+                        title={t('backupTransfer.tooltip')}
+                        aria-label={t('backupTransfer.tooltip')}
                         icon={<Send className="w-3.5 h-3.5 text-cyan-400" />}
                       />
                       <Button

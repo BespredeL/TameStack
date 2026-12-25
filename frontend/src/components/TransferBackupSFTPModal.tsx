@@ -21,8 +21,7 @@ export const TransferBackupSFTPModal: React.FC<TransferBackupSFTPModalProps> = (
   backup,
   onClose,
 }) => {
-  const { language } = useTranslation();
-  const isRu = language !== 'en';
+  const { t } = useTranslation();
 
   const targets = servers.filter((s) => s.id !== sourceServerID);
   const [targetServerID, setTargetServerID] = useState(targets[0]?.id || '');
@@ -58,21 +57,19 @@ export const TransferBackupSFTPModal: React.FC<TransferBackupSFTPModalProps> = (
       size="md"
       icon={<Send className="w-5 h-5" />}
       iconClassName="w-9 h-9 rounded-xl bg-cyan-500/20 text-cyan-400 border border-cyan-500/30 flex items-center justify-center shrink-0"
-      title={isRu ? 'Перенос бэкапа по SFTP' : 'Transfer Backup via SFTP'}
+      title={t('backupTransfer.title')}
       subtitle={backup.file_path}
     >
       <form onSubmit={handleTransfer} className="p-6 space-y-4">
         {targets.length === 0 ? (
           <div className="p-3 rounded-lg bg-amber-500/10 border border-amber-500/30 text-xs text-amber-300">
-            {isRu
-              ? 'Добавьте второй сервер, чтобы перенести резервную копию по SFTP.'
-              : 'Add a second server to transfer backups over SFTP.'}
+            {t('backupTransfer.needSecondServer')}
           </div>
         ) : (
           <>
             <div>
               <label className="block text-xs font-semibold text-slate-300 mb-1">
-                {isRu ? 'Целевой сервер' : 'Target Server'}
+                {t('backupTransfer.targetServer')}
               </label>
               <Select
                 value={targetServerID}
@@ -87,7 +84,7 @@ export const TransferBackupSFTPModal: React.FC<TransferBackupSFTPModalProps> = (
             </div>
             <div>
               <label className="block text-xs font-semibold text-slate-300 mb-1">
-                {isRu ? 'Каталог назначения' : 'Destination Directory'}
+                {t('backupTransfer.targetDir')}
               </label>
               <Input
                 type="text"
@@ -104,7 +101,7 @@ export const TransferBackupSFTPModal: React.FC<TransferBackupSFTPModalProps> = (
           <div className="p-3 rounded-lg bg-emerald-950/40 border border-emerald-500/30 text-xs text-emerald-300 space-y-1">
             <div className="flex items-center gap-2 font-semibold">
               <CheckCircle2 className="w-4 h-4 shrink-0" />
-              <span>{isRu ? 'Передача завершена' : 'Transfer complete'}</span>
+              <span>{t('backupTransfer.done')}</span>
             </div>
             <div className="font-mono text-[11px] break-all">{result.path}</div>
             <div className="font-mono text-[10px] text-emerald-400/90 break-all">SHA-256: {result.sha256}</div>
@@ -120,7 +117,7 @@ export const TransferBackupSFTPModal: React.FC<TransferBackupSFTPModalProps> = (
 
         <div className="flex items-center justify-end gap-2 pt-2">
           <Button type="button" variant="ghost" size="sm" onClick={onClose}>
-            {isRu ? 'Закрыть' : 'Close'}
+            {t('backupTransfer.close')}
           </Button>
           {targets.length > 0 && (
             <Button
@@ -130,7 +127,7 @@ export const TransferBackupSFTPModal: React.FC<TransferBackupSFTPModalProps> = (
               loading={loading}
               icon={<Send className="w-3.5 h-3.5" />}
             >
-              {isRu ? 'Перенести' : 'Transfer'}
+              {t('backupTransfer.submit')}
             </Button>
           )}
         </div>

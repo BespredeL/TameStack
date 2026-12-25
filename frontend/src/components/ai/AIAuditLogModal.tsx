@@ -25,8 +25,7 @@ interface AIAuditLogModalProps {
 }
 
 export const AIAuditLogModal: React.FC<AIAuditLogModalProps> = ({ isOpen, onClose }) => {
-  const { language } = useTranslation();
-  const isRu = language !== 'en';
+  const { t } = useTranslation();
 
   const [entries, setEntries] = useState<AIAuditEntry[]>([]);
   const [loading, setLoading] = useState(false);
@@ -72,12 +71,8 @@ export const AIAuditLogModal: React.FC<AIAuditLogModalProps> = ({ isOpen, onClos
       className="max-h-[85vh]"
       icon={<History className="w-5 h-5" />}
       iconClassName="w-9 h-9 rounded-xl bg-indigo-500/20 text-indigo-400 border border-indigo-500/30 flex items-center justify-center shrink-0"
-      title={isRu ? 'Журнал аудита AI-инструментов' : 'AI Tool Audit Log'}
-      subtitle={
-        isRu
-          ? 'История выполненных инструментов, уровни риска и подтверждения'
-          : 'History of executed tools, risk levels, and human approvals'
-      }
+      title={t('auditLog.title')}
+      subtitle={t('auditLog.subtitle')}
       headerExtra={
         <Button
           variant="ghost"
@@ -86,7 +81,7 @@ export const AIAuditLogModal: React.FC<AIAuditLogModalProps> = ({ isOpen, onClos
           loading={loading}
           icon={<RefreshCw className="w-3.5 h-3.5" />}
         >
-          {isRu ? 'Обновить' : 'Refresh'}
+          {t('auditLog.refresh')}
         </Button>
       }
     >
@@ -94,7 +89,7 @@ export const AIAuditLogModal: React.FC<AIAuditLogModalProps> = ({ isOpen, onClos
         <SearchInput
           value={query}
           onChange={(e) => setQuery(e.target.value)}
-          placeholder={isRu ? 'Поиск по инструменту, риску или аргументам...' : 'Filter by tool, risk, or arguments...'}
+          placeholder={t('auditLog.searchPlaceholder')}
         />
       </div>
 
@@ -106,7 +101,7 @@ export const AIAuditLogModal: React.FC<AIAuditLogModalProps> = ({ isOpen, onClos
         )}
         {!loading && filtered.length === 0 ? (
           <div className="text-center py-12 text-xs text-slate-400">
-            {isRu ? 'Записи аудита не найдены.' : 'No audit entries found.'}
+            {t('auditLog.empty')}
           </div>
         ) : (
           filtered.map((item) => (
@@ -131,7 +126,7 @@ export const AIAuditLogModal: React.FC<AIAuditLogModalProps> = ({ isOpen, onClos
                   {item.approved && (
                     <Badge variant="success" size="sm">
                       <ShieldAlert className="w-3 h-3 mr-1 inline" />
-                      {isRu ? 'Подтверждено' : 'Approved'}
+                      {t('auditLog.approved')}
                     </Badge>
                   )}
                 </div>
