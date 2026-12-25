@@ -132,11 +132,15 @@ func (e *Executor) HandleProvisioningTask(ctx context.Context, task *db.TaskReco
 		logger.SetStep(fmt.Sprintf("Установка пакетов (%d шт.)", len(plan.PackagesToInstall)), 40)
 		logger.Info(fmt.Sprintf("Устанавливаемые пакеты: %s", strings.Join(plan.PackagesToInstall, " ")))
 
+		safePackages := make([]string, 0, len(plan.PackagesToInstall))
+		for _, pkg := range plan.PackagesToInstall {
+			safePackages = append(safePackages, ssh.ShellEscape(pkg))
+		}
 		var installCmd string
 		if inv.Family == "debian" {
-			installCmd = fmt.Sprintf("apt-get install -y --no-install-recommends %s", strings.Join(plan.PackagesToInstall, " "))
+			installCmd = fmt.Sprintf("apt-get install -y --no-install-recommends %s", strings.Join(safePackages, " "))
 		} else {
-			installCmd = fmt.Sprintf("dnf install -y %s", strings.Join(plan.PackagesToInstall, " "))
+			installCmd = fmt.Sprintf("dnf install -y %s", strings.Join(safePackages, " "))
 		}
 
 		outInst, stderrInst, codeInst, errInst := client.NewCommand(installCmd).
@@ -222,6 +226,11 @@ firewall-cmd --reload
 	// Step 7: Services Enable & Start (85%)
 	logger.SetStep("Запуск и включение системных служб", 85)
 	for _, srv := range plan.ServicesToStart {
+		if err := ssh.ValidateServiceName(srv); err != nil {
+			logger.Warn(fmt.Sprintf("Пропуск некорректного имени службы %q: %v", srv, err))
+			continue
+		}
+		safeSrv := ssh.ShellEscape(srv)
 		logger.Info(fmt.Sprintf("Проверка службы %s...", srv))
 		startCmd := fmt.Sprintf(`
 if systemctl is-active --quiet %s; then
@@ -230,11 +239,11 @@ else
     systemctl unmask %s 2>/dev/null || true
     systemctl enable --now %s 2>/dev/null || true
     systemctl is-active %s
-fi`, srv, srv, srv, srv)
+fi`, safeSrv, safeSrv, safeSrv, safeSrv)
 		outSrv, _, codeSrv, _ := client.NewCommand(startCmd).WithSudo().Exec(ctx)
 		if codeSrv != 0 || !strings.Contains(string(outSrv), "active") {
 			logger.Warn(fmt.Sprintf("Служба %s не активна, запуск...", srv))
-			client.NewCommand(fmt.Sprintf("systemctl restart %s 2>/dev/null || true", srv)).WithSudo().Exec(ctx)
+			client.NewCommand(fmt.Sprintf("systemctl restart %s 2>/dev/null || true", safeSrv)).WithSudo().Exec(ctx)
 		} else {
 			logger.Info(fmt.Sprintf("Служба %s активна.", srv))
 		}

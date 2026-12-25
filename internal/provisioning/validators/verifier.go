@@ -9,6 +9,17 @@ import (
 	"tamestack/internal/ssh"
 )
 
+// buildPHPCheckCommands constructs shell-safe CLI and FPM verification commands
+// for a validated PHP version string.
+func buildPHPCheckCommands(ver string) (cliCmd, fpmCmd string) {
+	safeBin := ssh.ShellEscape("php" + ver)
+	safeFPM := ssh.ShellEscape("php" + ver + "-fpm")
+	safeRemiFPM := ssh.ShellEscape("php" + strings.ReplaceAll(ver, ".", "") + "-php-fpm")
+	cliCmd = fmt.Sprintf("%s -v 2>/dev/null | head -n 1 || php -v 2>/dev/null | head -n 1", safeBin)
+	fpmCmd = fmt.Sprintf("systemctl is-active %s 2>/dev/null || systemctl is-active %s 2>/dev/null || systemctl is-active php-fpm 2>/dev/null", safeFPM, safeRemiFPM)
+	return cliCmd, fpmCmd
+}
+
 // VerifyEnvironment runs validation checks on all requested components.
 func VerifyEnvironment(ctx context.Context, client *ssh.SSHClient, bp models.Blueprint) []models.VerificationCheck {
 	var checks []models.VerificationCheck
@@ -36,8 +47,17 @@ func VerifyEnvironment(ctx context.Context, client *ssh.SSHClient, bp models.Blu
 
 	// 2. PHP Runtimes check
 	for _, v := range bp.PHP.Versions {
-		ver := v.Version
-		outCli, _, codeCli, _ := client.Exec(ctx, fmt.Sprintf("php%s -v 2>/dev/null | head -n 1 || php -v 2>/dev/null | head -n 1", ver))
+		ver := strings.TrimSpace(v.Version)
+		if err := ssh.ValidatePHPVersion(ver); err != nil {
+			checks = append(checks, models.VerificationCheck{
+				Component: "PHP CLI",
+				Passed:    false,
+				Message:   fmt.Sprintf("Некорректная версия PHP: %s", err.Error()),
+			})
+			continue
+		}
+		cliCmd, fpmCmd := buildPHPCheckCommands(ver)
+		outCli, _, codeCli, _ := client.Exec(ctx, cliCmd)
 		cliPassed := codeCli == 0 && len(strings.TrimSpace(string(outCli))) > 0
 		checks = append(checks, models.VerificationCheck{
 			Component: fmt.Sprintf("PHP %s CLI", ver),
@@ -45,7 +65,7 @@ func VerifyEnvironment(ctx context.Context, client *ssh.SSHClient, bp models.Blu
 			Message:   strings.TrimSpace(string(outCli)),
 		})
 
-		outFpm, _, codeFpm, _ := client.Exec(ctx, fmt.Sprintf("systemctl is-active php%s-fpm 2>/dev/null || systemctl is-active php%s-php-fpm 2>/dev/null || systemctl is-active php-fpm 2>/dev/null", ver, strings.ReplaceAll(ver, ".", "")))
+		outFpm, _, codeFpm, _ := client.Exec(ctx, fpmCmd)
 		fpmStatus := strings.TrimSpace(string(outFpm))
 		checks = append(checks, models.VerificationCheck{
 			Component: fmt.Sprintf("PHP %s FPM Service", ver),
