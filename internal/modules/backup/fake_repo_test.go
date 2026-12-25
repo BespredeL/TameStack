@@ -67,18 +67,19 @@ func TestDeleteBackupPropagatesLookupError(t *testing.T) {
 	}
 }
 
-func TestDeleteBackupStillDeletesWhenSSHUnavailable(t *testing.T) {
+func TestDeleteBackupPreservesRecordWhenSSHUnavailable(t *testing.T) {
 	repo := &fakeRepo{
-		backup:    &db.BackupRecord{ID: "b1", FilePath: "/var/backups/TameStack/site_x.tar.gz"},
+		backup:    &db.BackupRecord{ID: "b1", ServerID: "srv-1", FilePath: "/var/backups/TameStack/site_x.tar.gz"},
 		serverErr: errors.New("server not found"),
 	}
 	srv := newFakeService(repo)
 
-	if err := srv.DeleteBackup(context.Background(), "srv-1", "b1"); err != nil {
-		t.Fatalf("remote cleanup is best-effort; deletion must succeed, got %v", err)
+	err := srv.DeleteBackup(context.Background(), "srv-1", "b1")
+	if err == nil {
+		t.Fatal("expected SSH failure to be returned")
 	}
-	if len(repo.deleted) != 1 || repo.deleted[0] != "b1" {
-		t.Fatalf("expected the database record to be deleted despite SSH failure, deleted %v", repo.deleted)
+	if len(repo.deleted) != 0 {
+		t.Fatalf("database record must be preserved while remote deletion is unconfirmed, deleted %v", repo.deleted)
 	}
 }
 
@@ -120,5 +121,17 @@ func TestListBackupsDelegatesToRepository(t *testing.T) {
 		if got[i] != want[i] {
 			t.Fatalf("backup %d: expected the repository record to be returned unchanged", i)
 		}
+	}
+}
+
+func TestDeleteBackupRejectsDifferentServer(t *testing.T) {
+	repo := &fakeRepo{backup: &db.BackupRecord{ID: "b1", ServerID: "srv-other", FilePath: "/var/backups/TameStack/site_x.tar.gz"}}
+	srv := newFakeService(repo)
+
+	if err := srv.DeleteBackup(context.Background(), "srv-1", "b1"); err == nil {
+		t.Fatal("expected backup/server mismatch to be rejected")
+	}
+	if len(repo.deleted) != 0 {
+		t.Fatalf("mismatched backup must not be deleted, deleted %v", repo.deleted)
 	}
 }

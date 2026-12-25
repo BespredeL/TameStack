@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"strconv"
 	"strings"
 	"time"
@@ -39,6 +40,21 @@ func NewService(cfg *config.AppConfig, database *db.DB, vault *crypto.Vault, poo
 	return s
 }
 
+func CleanupMySQLDefaultsFile(ctx context.Context, client *ssh.SSHClient, path string) error {
+	if path == "" {
+		return nil
+	}
+	cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
+	return client.CleanupMySQLDefaultsFile(cleanupCtx, path)
+}
+
+func cleanupMySQLDefaultsFile(ctx context.Context, client *ssh.SSHClient, path string) {
+	if err := CleanupMySQLDefaultsFile(ctx, client, path); err != nil {
+		slog.Warn("failed to clean temporary MySQL credentials", "error", err)
+	}
+}
+
 func (s *Service) execCmd(ctx context.Context, client *ssh.SSHClient, cmd string) (string, string, int, error) {
 	cb := client.NewCommand(cmd)
 	if strings.Contains(cmd, "sudo") || strings.Contains(cmd, "run_sudo") {
@@ -56,25 +72,51 @@ func (s *Service) getServerSecret(record *db.ServerRecord) string {
 	return sec
 }
 
-// detectMySQLClientCmd intelligently finds the functional MySQL client command line.
-func (s *Service) detectMySQLClientCmd(ctx context.Context, client *ssh.SSHClient, serverPassword ...string) string {
+// DetectMySQLClientCmd selects the working MySQL/MariaDB client command and
+// returns the temporary credentials file (if one was created) for caller cleanup.
+func DetectMySQLClientCmd(ctx context.Context, client *ssh.SSHClient, serverPassword string) (string, string, error) {
 	defaultsFile := ""
-	if len(serverPassword) > 0 && serverPassword[0] != "" {
-		if p, err := client.InstallMySQLDefaults(ctx, serverPassword[0]); err == nil {
+	if serverPassword != "" {
+		if p, err := client.InstallMySQLDefaults(ctx, serverPassword); err == nil {
 			defaultsFile = p
+		} else {
+			slog.Warn("failed to install temporary MySQL credentials; trying existing server authentication", "error", err)
 		}
 	}
 
 	script, err := renderScript("detect_mysql_client.sh", struct{ Defaults string }{ssh.ShellEscape(defaultsFile)})
 	if err != nil {
-		return "mysql"
+		return "", defaultsFile, fmt.Errorf("failed to prepare MySQL client detection: %w", err)
 	}
 
-	out, _, code, _ := s.execCmd(ctx, client, script)
-	if code == 0 && strings.TrimSpace(out) != "" {
-		return strings.TrimSpace(out)
+	out, stderr, code, execErr := client.NewCommand(script).WithSudo().Exec(ctx)
+	if execErr != nil {
+		return "", defaultsFile, fmt.Errorf("failed to detect MySQL client: %s: %w", strings.TrimSpace(string(stderr)), execErr)
 	}
-	return "mysql"
+	if code != 0 {
+		return "", defaultsFile, fmt.Errorf("MySQL client detection failed (exit %d): %s", code, strings.TrimSpace(string(stderr)))
+	}
+	command := strings.TrimSpace(string(out))
+	if command == "" {
+		return "", defaultsFile, fmt.Errorf("MySQL client detection returned an empty command")
+	}
+	return command, defaultsFile, nil
+}
+
+// detectMySQLClientCmd preserves the existing best-effort behavior used by
+// non-backup discovery operations. Backup creation uses DetectMySQLClientCmd
+// directly and fails when command detection itself fails.
+func (s *Service) detectMySQLClientCmd(ctx context.Context, client *ssh.SSHClient, serverPassword ...string) (string, string) {
+	secret := ""
+	if len(serverPassword) > 0 {
+		secret = serverPassword[0]
+	}
+	command, defaultsFile, err := DetectMySQLClientCmd(ctx, client, secret)
+	if err != nil {
+		slog.Warn("failed to detect MySQL client; falling back to default command", "error", err)
+		return "mysql", defaultsFile
+	}
+	return command, defaultsFile
 }
 
 // detectMySQLServiceStatus checks systemd services and process list for MySQL/MariaDB.
@@ -124,7 +166,8 @@ func (s *Service) InspectDatabases(ctx context.Context, serverID string) ([]Data
 		}
 
 		// Count DBs using detected client.
-		mysqlCmd := s.detectMySQLClientCmd(ctx, client, s.getServerSecret(record))
+		mysqlCmd, defaultsFile := s.detectMySQLClientCmd(ctx, client, s.getServerSecret(record))
+		defer cleanupMySQLDefaultsFile(ctx, client, defaultsFile)
 		cOut, _, cCode, _ := s.execCmd(ctx, client, fmt.Sprintf("%s -N -e 'SELECT COUNT(*) FROM information_schema.schemata;' 2>/dev/null", mysqlCmd))
 		if cCode == 0 && strings.TrimSpace(cOut) != "" {
 			cnt, _ := strconv.Atoi(strings.TrimSpace(cOut))
@@ -216,7 +259,8 @@ func (s *Service) ListDatabases(ctx context.Context, serverID string, engine Eng
 	var list []DatabaseItem
 
 	if engine == EngineMySQL || engine == EngineMariaDB {
-		mysqlCmd := s.detectMySQLClientCmd(ctx, client, s.getServerSecret(record))
+		mysqlCmd, defaultsFile := s.detectMySQLClientCmd(ctx, client, s.getServerSecret(record))
+		defer cleanupMySQLDefaultsFile(ctx, client, defaultsFile)
 
 		// First attempt: detailed query with sizes & charsets (single line, robust escaping).
 		cmd := fmt.Sprintf(`%s -N -e "SELECT s.schema_name, COALESCE(SUM(t.data_length + t.index_length), 0) AS size_bytes, COUNT(t.table_name) AS tbl_count, s.default_character_set_name, s.default_collation_name FROM information_schema.schemata s LEFT JOIN information_schema.tables t ON s.schema_name = t.table_schema GROUP BY s.schema_name, s.default_character_set_name, s.default_collation_name;"`, mysqlCmd)
@@ -356,7 +400,8 @@ func (s *Service) ListUsers(ctx context.Context, serverID string, engine EngineT
 	var users []DatabaseUser
 
 	if engine == EngineMySQL || engine == EngineMariaDB {
-		mysqlCmd := s.detectMySQLClientCmd(ctx, client, s.getServerSecret(record))
+		mysqlCmd, defaultsFile := s.detectMySQLClientCmd(ctx, client, s.getServerSecret(record))
+		defer cleanupMySQLDefaultsFile(ctx, client, defaultsFile)
 		cmd := fmt.Sprintf(`%s -N -e "SELECT User, Host FROM mysql.user ORDER BY User;"`, mysqlCmd)
 		stdout, _, code, _ := s.execCmd(ctx, client, cmd)
 
@@ -527,7 +572,8 @@ func (s *Service) DeleteUser(ctx context.Context, serverID string, engine Engine
 
 	switch engine {
 	case EngineMySQL, EngineMariaDB:
-		mysqlCmd := s.detectMySQLClientCmd(ctx, client, s.getServerSecret(record))
+		mysqlCmd, defaultsFile := s.detectMySQLClientCmd(ctx, client, s.getServerSecret(record))
+		defer cleanupMySQLDefaultsFile(ctx, client, defaultsFile)
 		query := fmt.Sprintf("DROP USER IF EXISTS '%s'@'%s'; FLUSH PRIVILEGES;", username, host)
 		out, stderr, code, err := client.ExecStdin(ctx, client.SudoHeader()+mysqlCmd+"\n", strings.NewReader(query))
 		if err != nil || code != 0 {
@@ -642,7 +688,8 @@ func (s *Service) handleDBCreateTask(ctx context.Context, task *db.TaskRecord, l
 	logger.SetStep("executing_create_query", 30)
 
 	if req.Engine == EngineMySQL || req.Engine == EngineMariaDB {
-		mysqlCmd := s.detectMySQLClientCmd(ctx, client, s.getServerSecret(record))
+		mysqlCmd, defaultsFile := s.detectMySQLClientCmd(ctx, client, s.getServerSecret(record))
+		defer cleanupMySQLDefaultsFile(ctx, client, defaultsFile)
 		colSql := ""
 		if req.Collation != "" {
 			colSql = fmt.Sprintf("COLLATE %s", req.Collation)
@@ -713,7 +760,8 @@ func (s *Service) handleDBUserCreateTask(ctx context.Context, task *db.TaskRecor
 	logger.SetStep("creating_user", 30)
 
 	if req.Engine == EngineMySQL || req.Engine == EngineMariaDB {
-		mysqlCmd := s.detectMySQLClientCmd(ctx, client, s.getServerSecret(record))
+		mysqlCmd, defaultsFile := s.detectMySQLClientCmd(ctx, client, s.getServerSecret(record))
+		defer cleanupMySQLDefaultsFile(ctx, client, defaultsFile)
 		escapedPass := strings.ReplaceAll(req.Password, "'", "''")
 		createSql := fmt.Sprintf("CREATE USER IF NOT EXISTS '%s'@'%s' IDENTIFIED BY '%s';\nFLUSH PRIVILEGES;\n", req.Username, req.Host, escapedPass)
 		for _, dbName := range req.Databases {
@@ -769,7 +817,8 @@ func (s *Service) handleDBDeleteTask(ctx context.Context, task *db.TaskRecord, l
 	logger.SetStep("dropping_database", 50)
 
 	if payload.Engine == string(EngineMySQL) || payload.Engine == string(EngineMariaDB) {
-		mysqlCmd := s.detectMySQLClientCmd(ctx, client, s.getServerSecret(record))
+		mysqlCmd, defaultsFile := s.detectMySQLClientCmd(ctx, client, s.getServerSecret(record))
+		defer cleanupMySQLDefaultsFile(ctx, client, defaultsFile)
 		sql := fmt.Sprintf("DROP DATABASE IF EXISTS `%s`;", payload.Name)
 		cmd := fmt.Sprintf("%s -e %s", mysqlCmd, ssh.ShellEscape(sql))
 		_, stderr, code, err := s.execCmd(ctx, client, cmd)
@@ -815,45 +864,51 @@ func (s *Service) handleDBBackupTask(ctx context.Context, task *db.TaskRecord, l
 		return "", err
 	}
 	dest := ssh.ShellEscape(req.TargetPath)
-	if _, stderr, code, err := s.execCmd(ctx, client, fmt.Sprintf("mkdir -p %s && chmod 700 %s", dest, dest)); err != nil || code != 0 {
-		return "", fmt.Errorf("failed to prepare backup directory: %s %v", stderr, err)
+	prepareCmd := fmt.Sprintf("mkdir -p %s && chmod 700 %s", dest, dest)
+	if _, stderr, code, err := client.NewCommand(prepareCmd).WithSudo().Exec(ctx); err != nil || code != 0 {
+		return "", fmt.Errorf("failed to prepare backup directory: %s %v", strings.TrimSpace(string(stderr)), err)
 	}
 
 	timestamp := time.Now().Format("20060102_150405")
 	var backupFile string
 	var cmd string
+	requiresSudo := false
 
 	logger.Info(fmt.Sprintf("Starting dump of %s database '%s'...", req.Engine, req.DatabaseName))
 	logger.SetStep("executing_dump", 30)
 
 	if req.Engine == EngineMySQL || req.Engine == EngineMariaDB {
-		mysqlCmd := s.detectMySQLClientCmd(ctx, client, s.getServerSecret(record))
-		dumpBin := "mysqldump"
-		if strings.Contains(mysqlCmd, "debian.cnf") {
-			if strings.HasPrefix(mysqlCmd, "sudo") {
-				dumpBin = "sudo mysqldump --defaults-file=/etc/mysql/debian.cnf"
-			} else {
-				dumpBin = "mysqldump --defaults-file=/etc/mysql/debian.cnf"
-			}
-		} else if strings.HasPrefix(mysqlCmd, "sudo") {
-			dumpBin = "sudo mysqldump"
-		}
+		mysqlCmd, defaultsFile := s.detectMySQLClientCmd(ctx, client, s.getServerSecret(record))
+		defer cleanupMySQLDefaultsFile(ctx, client, defaultsFile)
 		backupFile = fmt.Sprintf("%s/%s_%s.sql.gz", req.TargetPath, req.DatabaseName, timestamp)
-		cmd = fmt.Sprintf("%s --single-transaction --quick --routines --triggers %s | gzip > %s", dumpBin, ssh.ShellEscape(req.DatabaseName), ssh.ShellEscape(backupFile))
+		var err error
+		cmd, requiresSudo, err = buildMySQLBackupScript(mysqlCmd, req.DatabaseName, backupFile)
+		if err != nil {
+			return "", fmt.Errorf("failed to prepare MySQL backup command: %w", err)
+		}
 	} else if req.Engine == EnginePostgreSQL {
 		backupFile = fmt.Sprintf("%s/%s_%s.dump", req.TargetPath, req.DatabaseName, timestamp)
-		cmd = fmt.Sprintf("sudo -u postgres pg_dump -Fc %s > %s", ssh.ShellEscape(req.DatabaseName), ssh.ShellEscape(backupFile))
+		cmd = fmt.Sprintf("set -eu; tmp=%s.partial; trap 'rm -f -- \"$tmp\"' EXIT HUP INT TERM; sudo -u postgres pg_dump -Fc %s > \"$tmp\"; mv -- \"$tmp\" %s; trap - EXIT HUP INT TERM",
+			ssh.ShellEscape(backupFile), ssh.ShellEscape(req.DatabaseName), ssh.ShellEscape(backupFile))
+		requiresSudo = true
 	} else {
 		return "", fmt.Errorf("backups for engine %s are not supported", req.Engine)
 	}
 
-	_, _, code, err := s.execCmd(ctx, client, cmd)
+	builder := client.NewCommand(cmd)
+	if requiresSudo {
+		builder = builder.WithSudo()
+	}
+	_, stderr, code, err := builder.Exec(ctx)
 	if err != nil || code != 0 {
-		return "", fmt.Errorf("database backup failed: %v", err)
+		return "", fmt.Errorf("database backup failed: %s %v", strings.TrimSpace(string(stderr)), err)
 	}
 
-	sizeOut, _, _, _ := s.execCmd(ctx, client, fmt.Sprintf("stat -c %%s %s 2>/dev/null", ssh.ShellEscape(backupFile)))
-	logger.Info(fmt.Sprintf("Backup created at %s (Size: %s bytes)", backupFile, strings.TrimSpace(sizeOut)))
+	sizeOut, sizeErr, sizeCode, sizeExecErr := client.NewCommand(fmt.Sprintf("stat -c %%s %s", ssh.ShellEscape(backupFile))).WithSudo().Exec(ctx)
+	if sizeExecErr != nil || sizeCode != 0 || strings.TrimSpace(string(sizeOut)) == "" {
+		return "", fmt.Errorf("backup was created but its size could not be verified: %s %v", strings.TrimSpace(string(sizeErr)), sizeExecErr)
+	}
+	logger.Info(fmt.Sprintf("Backup created at %s (Size: %s bytes)", backupFile, strings.TrimSpace(string(sizeOut))))
 	logger.SetStep("completed", 100)
 
 	return fmt.Sprintf("Backup created: %s", backupFile), nil
@@ -884,7 +939,8 @@ func (s *Service) handleDBRestoreTask(ctx context.Context, task *db.TaskRecord, 
 
 	var cmd string
 	if req.Engine == EngineMySQL || req.Engine == EngineMariaDB {
-		mysqlCmd := s.detectMySQLClientCmd(ctx, client, s.getServerSecret(record))
+		mysqlCmd, defaultsFile := s.detectMySQLClientCmd(ctx, client, s.getServerSecret(record))
+		defer cleanupMySQLDefaultsFile(ctx, client, defaultsFile)
 		if strings.HasSuffix(req.DumpFilePath, ".gz") {
 			cmd = fmt.Sprintf("gunzip < %s | %s %s", ssh.ShellEscape(req.DumpFilePath), mysqlCmd, ssh.ShellEscape(req.DatabaseName))
 		} else {

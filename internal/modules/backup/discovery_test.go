@@ -52,6 +52,9 @@ func TestParseFindOutputReconciles(t *testing.T) {
 		"444 /var/backups/TameStack/full_backup_20251013_151617.tar.gz",
 		"555 /var/backups/TameStack/already_known.tar.gz",
 		"666 /var/backups/TameStack/manual_snapshot_2025-10-09.tar.gz",
+		"0 /var/backups/TameStack/site_empty_20251014_151617.tar.gz",
+		"not-a-number /var/backups/TameStack/site_invalid_20251015_151617.tar.gz",
+		"-10 /var/backups/TameStack/site_negative_20251016_151617.tar.gz",
 		"not-a-line",
 		"",
 	}, "\n")
@@ -62,7 +65,7 @@ func TestParseFindOutputReconciles(t *testing.T) {
 	if alreadyKnown != 1 {
 		t.Errorf("alreadyKnown = %d, want 1", alreadyKnown)
 	}
-	if unknown != 1 { // manual_snapshot only; the malformed line is skipped entirely
+	if unknown != 4 { // manual_snapshot plus three archives with invalid sizes
 		t.Errorf("unknown = %d, want 1", unknown)
 	}
 	if len(records) != 4 {

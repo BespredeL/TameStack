@@ -9,9 +9,11 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path"
 	"path/filepath"
 	"strconv"
 	"strings"
+	"time"
 
 	"tamestack/internal/ssh"
 )
@@ -21,11 +23,41 @@ type DownloadProgressReporter func(transferred, total int64)
 
 // DownloadArchiveFromRemote streams an archive from the remote server via SFTP to a local file.
 func DownloadArchiveFromRemote(ctx context.Context, client *ssh.SSHClient, remotePath, localDestPath string, progress DownloadProgressReporter) (string, error) {
+	if err := ssh.ValidateRemotePath(remotePath, false); err != nil {
+		return "", err
+	}
 	escapedRemote := ssh.ShellEscape(remotePath)
 
-	_, _, _, _ = client.NewCommand(fmt.Sprintf("chmod 644 %s", escapedRemote)).WithSudo().Exec(ctx)
+	// Never make a database/configuration backup world-readable just to let
+	// SFTP download it. Copy it into a private directory owned by the SSH user.
+	stageOut, stageStderr, stageCode, stageErr := client.NewCommand("umask 077; mktemp -d \"$HOME/.tamestack-download.XXXXXX\"").Exec(ctx)
+	if stageErr != nil || stageCode != 0 {
+		return "", fmt.Errorf("failed to create private download staging directory: %s %v", strings.TrimSpace(string(stageStderr)), stageErr)
+	}
+	stageDir := strings.TrimSpace(string(stageOut))
+	if err := ssh.ValidateRemotePath(stageDir, true); err != nil {
+		return "", fmt.Errorf("invalid private download staging path: %w", err)
+	}
+	if !strings.HasPrefix(path.Base(stageDir), ".tamestack-download.") {
+		return "", fmt.Errorf("unexpected private staging directory name")
+	}
+	stageFile := path.Join(stageDir, path.Base(remotePath))
+	escapedStageDir := ssh.ShellEscape(stageDir)
+	escapedStageFile := ssh.ShellEscape(stageFile)
+	cleanupStage := func() {
+		cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		defer cancel()
+		_, _, _, _ = client.NewCommand("rm -rf -- "+escapedStageDir).WithSudo().Exec(cleanupCtx)
+	}
+	defer cleanupStage()
 
-	sizeCmd := fmt.Sprintf("stat -c %%s %s 2>/dev/null", escapedRemote)
+	stageCmd := fmt.Sprintf("set -eu; cp -- %s %s; chown -- \"$(stat -c '%%u:%%g' %s)\" %s; chmod 600 %s",
+		escapedRemote, escapedStageFile, escapedStageDir, escapedStageFile, escapedStageFile)
+	if _, stageErrOut, stageExit, stageExecErr := client.NewCommand(stageCmd).WithSudo().Exec(ctx); stageExecErr != nil || stageExit != 0 {
+		return "", fmt.Errorf("failed to stage private backup copy: %s %v", strings.TrimSpace(string(stageErrOut)), stageExecErr)
+	}
+
+	sizeCmd := fmt.Sprintf("stat -c %%s %s 2>/dev/null", escapedStageFile)
 	outSize, _, _, err := client.NewCommand(sizeCmd).WithSudo().Exec(ctx)
 	if err != nil {
 		return "", fmt.Errorf("failed to stat remote archive: %w", err)
@@ -39,11 +71,22 @@ func DownloadArchiveFromRemote(ctx context.Context, client *ssh.SSHClient, remot
 		return "", fmt.Errorf("failed to create local directory: %w", err)
 	}
 
-	partPath := localDestPath + ".part"
-	outFile, err := os.Create(partPath)
+	outFile, err := os.CreateTemp(filepath.Dir(localDestPath), ".tamestack-download-*.part")
 	if err != nil {
-		return "", fmt.Errorf("failed to create local file: %w", err)
+		return "", fmt.Errorf("failed to create local staging file: %w", err)
 	}
+	partPath := outFile.Name()
+	if err := outFile.Chmod(0600); err != nil {
+		outFile.Close()
+		os.Remove(partPath)
+		return "", fmt.Errorf("failed to secure local staging file: %w", err)
+	}
+	completed := false
+	defer func() {
+		if !completed {
+			_ = os.Remove(partPath)
+		}
+	}()
 
 	hasher := sha256.New()
 	multiWriter := io.MultiWriter(outFile, hasher)
@@ -55,11 +98,11 @@ func DownloadArchiveFromRemote(ctx context.Context, client *ssh.SSHClient, remot
 		return "", fmt.Errorf("failed to start sftp subsystem: %w", err)
 	}
 
-	remoteFile, err := sftpClient.Open(remotePath)
+	remoteFile, err := sftpClient.Open(stageFile)
 	if err != nil {
 		outFile.Close()
 		os.Remove(partPath)
-		return "", fmt.Errorf("failed to open remote file via SFTP: %w", err)
+		return "", fmt.Errorf("failed to open private staged file via SFTP: %w", err)
 	}
 	defer remoteFile.Close()
 
@@ -68,16 +111,14 @@ func DownloadArchiveFromRemote(ctx context.Context, client *ssh.SSHClient, remot
 
 	for {
 		if ctx.Err() != nil {
-			outFile.Close()
-			os.Remove(partPath)
+			_ = outFile.Close()
 			return "", ctx.Err()
 		}
 
 		n, rErr := remoteFile.Read(buf)
 		if n > 0 {
 			if _, wErr := multiWriter.Write(buf[:n]); wErr != nil {
-				outFile.Close()
-				os.Remove(partPath)
+				_ = outFile.Close()
 				return "", fmt.Errorf("failed writing to local file: %w", wErr)
 			}
 			transferred += int64(n)
@@ -90,22 +131,31 @@ func DownloadArchiveFromRemote(ctx context.Context, client *ssh.SSHClient, remot
 			break
 		}
 		if rErr != nil {
-			outFile.Close()
-			os.Remove(partPath)
+			_ = outFile.Close()
 			return "", fmt.Errorf("error reading from remote SFTP stream: %w", rErr)
 		}
 	}
 
-	outFile.Close()
+	if transferred != totalBytes {
+		_ = outFile.Close()
+		return "", fmt.Errorf("download size mismatch: received %d bytes, expected %d", transferred, totalBytes)
+	}
+	if err := outFile.Sync(); err != nil {
+		_ = outFile.Close()
+		return "", fmt.Errorf("failed to sync downloaded file: %w", err)
+	}
+	if err := outFile.Close(); err != nil {
+		return "", fmt.Errorf("failed to close downloaded file: %w", err)
+	}
 
 	if err := VerifyLocalArchiveIntegrity(partPath); err != nil {
-		os.Remove(partPath)
 		return "", fmt.Errorf("downloaded archive integrity check failed (corrupted or truncated): %w", err)
 	}
 
 	if err := os.Rename(partPath, localDestPath); err != nil {
 		return "", fmt.Errorf("failed to finalize downloaded file: %w", err)
 	}
+	completed = true
 
 	checksum := hex.EncodeToString(hasher.Sum(nil))
 	return checksum, nil
@@ -128,7 +178,6 @@ func VerifyLocalArchiveIntegrity(filePath string) error {
 
 	if strings.HasSuffix(filePath, ".tar.gz") || strings.HasSuffix(filePath, ".tgz") {
 		tr := tar.NewReader(gz)
-		readCount := 0
 		for {
 			_, err := tr.Next()
 			if err == io.EOF {
@@ -137,16 +186,13 @@ func VerifyLocalArchiveIntegrity(filePath string) error {
 			if err != nil {
 				return fmt.Errorf("corrupted tar archive stream: %w", err)
 			}
-			readCount++
-			if readCount >= 5 {
-				break
+			if _, err := io.Copy(io.Discard, tr); err != nil {
+				return fmt.Errorf("corrupted tar entry data: %w", err)
 			}
 		}
 	} else {
-		// Read first 4KB to confirm gzip stream isn't broken.
-		buf := make([]byte, 4096)
-		_, err = gz.Read(buf)
-		if err != nil && err != io.EOF {
+		// Consume the entire gzip stream so the trailer checksum is verified.
+		if _, err := io.Copy(io.Discard, gz); err != nil {
 			return fmt.Errorf("corrupted gzip stream: %w", err)
 		}
 	}

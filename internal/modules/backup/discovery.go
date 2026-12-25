@@ -93,7 +93,11 @@ func parseFindOutput(output, serverID string, knownPaths map[string]bool) (recor
 			unknown++
 			continue
 		}
-		size, _ := strconv.ParseInt(sizeStr, 10, 64)
+		size, sizeErr := strconv.ParseInt(sizeStr, 10, 64)
+		if sizeErr != nil || size <= 0 {
+			unknown++
+			continue
+		}
 		records = append(records, &db.BackupRecord{
 			ID:          uuid.New().String(),
 			ServerID:    serverID,

@@ -5,6 +5,7 @@ import (
 	"compress/gzip"
 	"context"
 	"os"
+	"strings"
 	"path/filepath"
 	"tamestack/internal/testutil"
 	"testing"
@@ -15,6 +16,47 @@ import (
 	"tamestack/internal/ssh"
 	"tamestack/internal/tasks"
 )
+
+func TestParseFreeDiskKB(t *testing.T) {
+	tests := []struct {
+		name    string
+		output  string
+		want    int64
+		wantErr bool
+	}{
+		{
+			name:   "valid df output",
+			output: "Filesystem 1024-blocks Used Available Capacity Mounted on\n/dev/sda1 1000000 200000 800000 20% /var",
+			want:   800000,
+		},
+		{
+			name:    "missing data row",
+			output:  "Filesystem 1024-blocks Used Available Capacity Mounted on",
+			wantErr: true,
+		},
+		{
+			name:    "invalid available column",
+			output:  "Filesystem 1024-blocks Used Available Capacity Mounted on\n/dev/sda1 1000000 200000 unknown 20% /var",
+			wantErr: true,
+		},
+		{
+			name:    "negative available space",
+			output:  "Filesystem 1024-blocks Used Available Capacity Mounted on\n/dev/sda1 1000000 200000 -1 100% /var",
+			wantErr: true,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := parseFreeDiskKB(tt.output)
+			if (err != nil) != tt.wantErr {
+				t.Fatalf("parseFreeDiskKB() error = %v, wantErr %v", err, tt.wantErr)
+			}
+			if err == nil && got != tt.want {
+				t.Fatalf("parseFreeDiskKB() = %d, want %d", got, tt.want)
+			}
+		})
+	}
+}
 
 func TestBackupServiceTaskEnqueue(t *testing.T) {
 	tmpDir := testutil.Workspace(t)
@@ -165,5 +207,82 @@ func TestDetectDangerousPaths(t *testing.T) {
 		if !expectedDangerous[d] {
 			t.Errorf("unexpected dangerous path detected: %s", d)
 		}
+	}
+}
+
+
+func TestSecureBackupCommandUsesPrivateUmaskAndExclusiveLock(t *testing.T) {
+	command := secureBackupCommand("tar -czf /tmp/archive.tar.gz .", "/var/backups/archive.tar.gz")
+	for _, want := range []string{
+		"umask 077",
+		"mkdir -- \"$LOCK_DIR\"",
+		"backup archive is already being created",
+		"backup archive already exists; refusing to overwrite it",
+		"REMOVE_ARCHIVE=1",
+		"rm -f -- \"$ARCHIVE\"",
+		"rmdir -- \"$LOCK_DIR\"",
+		"tar -czf /tmp/archive.tar.gz .",
+	} {
+		if !strings.Contains(command, want) {
+			t.Errorf("secure backup command missing %q: %s", want, command)
+		}
+	}
+}
+
+func TestBackupArchivePermissionsArePrivate(t *testing.T) {
+	command := backupArchivePermissionsCommand("/var/backups/TameStack/full.tar.gz")
+	if command != "chmod 600 '/var/backups/TameStack/full.tar.gz'" {
+		t.Fatalf("unexpected archive permissions command: %q", command)
+	}
+}
+
+
+func TestBuildBackupArchivePresenceCommand(t *testing.T) {
+	command, err := buildBackupArchivePresenceCommand("/var/backups/site archive.tar.gz")
+	if err != nil { t.Fatalf("buildBackupArchivePresenceCommand() error = %v", err) }
+	for _, want := range []string{"-f '/var/backups/site archive.tar.gz'", "! -L '/var/backups/site archive.tar.gz'", "-s '/var/backups/site archive.tar.gz'", "printf present", "printf missing"} {
+		if !strings.Contains(command, want) { t.Errorf("presence command missing %q: %s", want, command) }
+	}
+	if _, err := buildBackupArchivePresenceCommand("/var/backups/../etc/passwd"); err == nil {
+		t.Fatal("unsafe archive path must be rejected")
+	}
+}
+
+func TestBackupBelongsToRetentionServer(t *testing.T) {
+	cases := []struct { name string; record *db.BackupRecord; serverID string; want bool }{
+		{name: "same server", record: &db.BackupRecord{ServerID: "srv-a"}, serverID: "srv-a", want: true},
+		{name: "legacy record without server", record: &db.BackupRecord{}, serverID: "srv-a", want: true},
+		{name: "different server", record: &db.BackupRecord{ServerID: "srv-b"}, serverID: "srv-a", want: false},
+		{name: "nil record", record: nil, serverID: "srv-a", want: false},
+	}
+	for _, tc := range cases { t.Run(tc.name, func(t *testing.T) {
+		if got := backupBelongsToRetentionServer(tc.record, tc.serverID); got != tc.want { t.Fatalf("got %v, want %v", got, tc.want) }
+	}) }
+}
+
+func TestValidateBackupTarget(t *testing.T) {
+	tests := []struct {
+		name       string
+		backupType string
+		target     string
+		wantErr    bool
+	}{
+		{name: "site domain", backupType: "site", target: "example.com"},
+		{name: "all sites", backupType: "site", target: "all"},
+		{name: "database name", backupType: "database", target: "app_db"},
+		{name: "all databases", backupType: "database", target: "all"},
+		{name: "database path traversal", backupType: "database", target: "../etc/passwd", wantErr: true},
+		{name: "database slash", backupType: "database", target: "app/db", wantErr: true},
+		{name: "database shell metacharacter", backupType: "database", target: "app;id", wantErr: true},
+		{name: "site traversal", backupType: "site", target: "../site", wantErr: true},
+		{name: "unsupported type", backupType: "unknown", target: "all", wantErr: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			err := validateBackupTarget(tt.backupType, tt.target)
+			if (err != nil) != tt.wantErr {
+				t.Fatalf("validateBackupTarget(%q, %q) error = %v, wantErr %v", tt.backupType, tt.target, err, tt.wantErr)
+			}
+		})
 	}
 }

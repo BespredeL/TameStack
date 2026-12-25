@@ -21,6 +21,7 @@ type RestoreBackupRequest struct {
 	FilePath         string `json:"file_path"`
 	TargetType       string `json:"target_type"` // "site", "database", "config", "full"
 	TargetName       string `json:"target_name"` // domain or db name
+	DatabaseName     string `json:"database_name,omitempty"` // optional DB override for site/full restores
 	TargetDirectory  string `json:"target_directory,omitempty"`
 	AllowSystemPaths bool   `json:"allow_system_paths"` // explicit consent to extract into /etc, /usr, /bin
 	DryRun           bool   `json:"dry_run"`
@@ -34,7 +35,11 @@ type ArchiveInspectionResult struct {
 	TotalEntries    int       `json:"total_entries"`
 	SampleEntries   []string  `json:"sample_entries"`
 	HasSystemPaths  bool      `json:"has_system_paths"`
-	DangerousPaths  []string  `json:"dangerous_paths"`
+	DangerousPaths      []string  `json:"dangerous_paths"`
+	UnsafeEntries       bool      `json:"unsafe_entries"`
+	UnsafeEntryDetails  []string  `json:"unsafe_entry_details,omitempty"`
+	UnsafePaths         bool      `json:"unsafe_paths"`
+	UnsafePathDetails   []string  `json:"unsafe_path_details,omitempty"`
 	SuggestedRoot   string    `json:"suggested_root"`
 	ContainsDBDump  bool      `json:"contains_db_dump"`
 	DBDumpName      string    `json:"db_dump_name,omitempty"`
