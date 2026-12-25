@@ -30,6 +30,7 @@ type ServerRecord struct {
 	EncryptedSudoSecret    string     `json:"-"`
 	EncryptedKeyPassphrase string     `json:"-"`
 	SSHHostKey             string     `json:"ssh_host_key"`
+	JumpServerID           string     `json:"jump_server_id"`
 	GroupName              string     `json:"group_name"`
 	Tags                   []string   `json:"tags"`
 	IsFavorite             bool       `json:"is_favorite"`
@@ -182,7 +183,7 @@ func (d *DB) migrate() error {
 func (d *DB) ListServers(ctx context.Context) ([]*ServerRecord, error) {
 	rows, err := d.QueryContext(ctx, `
 		SELECT id, name, host, port, username, auth_type, encrypted_secret, COALESCE(encrypted_sudo_secret, ''), COALESCE(encrypted_key_passphrase, ''), ssh_host_key,
-		       group_name, tags, is_favorite, status, COALESCE(mode, 'audit'), last_connected_at, created_at, updated_at
+		       COALESCE(jump_server_id, ''), group_name, tags, is_favorite, status, COALESCE(mode, 'audit'), last_connected_at, created_at, updated_at
 		FROM servers ORDER BY is_favorite DESC, name ASC
 	`)
 	if err != nil {
@@ -197,7 +198,7 @@ func (d *DB) ListServers(ctx context.Context) ([]*ServerRecord, error) {
 		var isFavInt int
 		if err := rows.Scan(
 			&s.ID, &s.Name, &s.Host, &s.Port, &s.Username, &s.AuthType, &s.EncryptedSecret, &s.EncryptedSudoSecret, &s.EncryptedKeyPassphrase, &s.SSHHostKey,
-			&s.GroupName, &tagsJSON, &isFavInt, &s.Status, &s.Mode, &s.LastConnectedAt, &s.CreatedAt, &s.UpdatedAt,
+			&s.JumpServerID, &s.GroupName, &tagsJSON, &isFavInt, &s.Status, &s.Mode, &s.LastConnectedAt, &s.CreatedAt, &s.UpdatedAt,
 		); err != nil {
 			return nil, err
 		}
@@ -214,7 +215,7 @@ func (d *DB) ListServers(ctx context.Context) ([]*ServerRecord, error) {
 func (d *DB) GetServer(ctx context.Context, id string) (*ServerRecord, error) {
 	row := d.QueryRowContext(ctx, `
 		SELECT id, name, host, port, username, auth_type, encrypted_secret, COALESCE(encrypted_sudo_secret, ''), COALESCE(encrypted_key_passphrase, ''), ssh_host_key,
-		       group_name, tags, is_favorite, status, COALESCE(mode, 'audit'), last_connected_at, created_at, updated_at
+		       COALESCE(jump_server_id, ''), group_name, tags, is_favorite, status, COALESCE(mode, 'audit'), last_connected_at, created_at, updated_at
 		FROM servers WHERE id = ?
 	`, id)
 
@@ -223,7 +224,7 @@ func (d *DB) GetServer(ctx context.Context, id string) (*ServerRecord, error) {
 	var isFavInt int
 	if err := row.Scan(
 		&s.ID, &s.Name, &s.Host, &s.Port, &s.Username, &s.AuthType, &s.EncryptedSecret, &s.EncryptedSudoSecret, &s.EncryptedKeyPassphrase, &s.SSHHostKey,
-		&s.GroupName, &tagsJSON, &isFavInt, &s.Status, &s.Mode, &s.LastConnectedAt, &s.CreatedAt, &s.UpdatedAt,
+		&s.JumpServerID, &s.GroupName, &tagsJSON, &isFavInt, &s.Status, &s.Mode, &s.LastConnectedAt, &s.CreatedAt, &s.UpdatedAt,
 	); err != nil {
 		return nil, err
 	}
@@ -249,8 +250,8 @@ func (d *DB) SaveServer(ctx context.Context, s *ServerRecord) error {
 	}
 
 	_, err = d.ExecContext(ctx, `
-		INSERT INTO servers (id, name, host, port, username, auth_type, encrypted_secret, encrypted_sudo_secret, encrypted_key_passphrase, ssh_host_key, group_name, tags, is_favorite, status, mode, updated_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
+		INSERT INTO servers (id, name, host, port, username, auth_type, encrypted_secret, encrypted_sudo_secret, encrypted_key_passphrase, ssh_host_key, jump_server_id, group_name, tags, is_favorite, status, mode, updated_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
 		ON CONFLICT(id) DO UPDATE SET
 			name = excluded.name,
 			host = excluded.host,
@@ -261,13 +262,14 @@ func (d *DB) SaveServer(ctx context.Context, s *ServerRecord) error {
 			encrypted_sudo_secret = excluded.encrypted_sudo_secret,
 			encrypted_key_passphrase = excluded.encrypted_key_passphrase,
 			ssh_host_key = excluded.ssh_host_key,
+			jump_server_id = excluded.jump_server_id,
 			group_name = excluded.group_name,
 			tags = excluded.tags,
 			is_favorite = excluded.is_favorite,
 			status = excluded.status,
 			mode = excluded.mode,
 			updated_at = CURRENT_TIMESTAMP
-	`, s.ID, s.Name, s.Host, s.Port, s.Username, s.AuthType, s.EncryptedSecret, s.EncryptedSudoSecret, s.EncryptedKeyPassphrase, s.SSHHostKey, s.GroupName, string(tagsJSON), isFavInt, s.Status, s.Mode)
+	`, s.ID, s.Name, s.Host, s.Port, s.Username, s.AuthType, s.EncryptedSecret, s.EncryptedSudoSecret, s.EncryptedKeyPassphrase, s.SSHHostKey, s.JumpServerID, s.GroupName, string(tagsJSON), isFavInt, s.Status, s.Mode)
 
 	return err
 }

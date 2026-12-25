@@ -36,6 +36,8 @@ import {terminal} from '../models';
 
 export function AIApproveTask(arg1:string):Promise<void>;
 
+export function AICancelStream(arg1:string):Promise<boolean>;
+
 export function AIClearFacts(arg1:string):Promise<void>;
 
 export function AICreateConversation(arg1:string,arg2:any,arg3:string,arg4:string,arg5:string):Promise<db.AIConversationRecord>;
@@ -65,6 +67,8 @@ export function AIListMessages(arg1:string):Promise<Array<db.AIMessageRecord>>;
 export function AIListModels(arg1:string):Promise<Array<domain.ModelSpec>>;
 
 export function AIListProviderConfigs():Promise<Array<chat.ProviderConfigDTO>>;
+
+export function AIListToolAudits(arg1:number):Promise<Array<db.AIToolAuditRecord>>;
 
 export function AIListTools():Promise<Array<domain.ToolDefinition>>;
 
@@ -260,6 +264,8 @@ export function EnableDatabaseEncryption(arg1:string):Promise<void>;
 
 export function EnableSFTPChroot(arg1:string,arg2:string,arg3:string,arg4:string):Promise<db.TaskRecord>;
 
+export function ExportEncryptedConfig(arg1:string):Promise<string>;
+
 export function ExportSupportBundle():Promise<string>;
 
 export function FixAppPermissions(arg1:string):Promise<void>;
@@ -312,6 +318,8 @@ export function GetSSLMetrics(arg1:string):Promise<ssl.SSLMetrics>;
 
 export function GetServer(arg1:string):Promise<db.ServerRecord>;
 
+export function GetServerMetricsHistory(arg1:string,arg2:number):Promise<Array<db.ServerMetricPoint>>;
+
 export function GetServerMode(arg1:string):Promise<string>;
 
 export function GetServerTopology(arg1:string):Promise<inventory.ServerTopology>;
@@ -337,6 +345,8 @@ export function GetUserAuthorizedKeys(arg1:string,arg2:string):Promise<Array<use
 export function GetVaultStatus():Promise<main.VaultStatusInfo>;
 
 export function GetWebserverConfig(arg1:string,arg2:string):Promise<string>;
+
+export function ImportEncryptedConfig(arg1:string):Promise<number>;
 
 export function InspectBackupArchive(arg1:string,arg2:string):Promise<backup.ArchiveInspectionResult>;
 
@@ -478,6 +488,8 @@ export function ProvisioningPlan(arg1:string,arg2:models.Blueprint):Promise<mode
 
 export function ProvisioningSaveBlueprint(arg1:string,arg2:string,arg3:models.Blueprint):Promise<db.ServerBlueprintRecord>;
 
+export function PruneOldData(arg1:number):Promise<db.RetentionResult>;
+
 export function QuarantineSecurityFile(arg1:string,arg2:string,arg3:string):Promise<security.FileSecurityQuarantineItem>;
 
 export function QuarantineSiteFile(arg1:string,arg2:string):Promise<db.TaskRecord>;
@@ -605,6 +617,8 @@ export function TogglePHPFPM(arg1:string,arg2:string,arg3:boolean):Promise<void>
 export function TogglePHPPool(arg1:string,arg2:string,arg3:string,arg4:boolean):Promise<void>;
 
 export function ToggleSiteStatus(arg1:string,arg2:boolean):Promise<void>;
+
+export function TransferBackupSFTP(arg1:backup.RemoteTransferRequest):Promise<backup.RemoteTransferResult>;
 
 export function TriggerDiagnostics(arg1:string):Promise<db.TaskRecord>;
 

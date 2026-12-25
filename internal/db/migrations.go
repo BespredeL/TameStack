@@ -684,6 +684,35 @@ func getMigrationsList() []Migration {
 				return nil
 			},
 		},
+		{
+			Version: 14,
+			Name:    "014_metrics_history_and_jump_server",
+			Up: func(tx *sql.Tx) error {
+				queries := []string{
+					`CREATE TABLE IF NOT EXISTS server_metrics_history (
+						id INTEGER PRIMARY KEY AUTOINCREMENT,
+						server_id TEXT NOT NULL,
+						cpu_percent REAL NOT NULL DEFAULT 0,
+						ram_percent REAL NOT NULL DEFAULT 0,
+						disk_percent REAL NOT NULL DEFAULT 0,
+						load_1 REAL NOT NULL DEFAULT 0,
+						load_5 REAL NOT NULL DEFAULT 0,
+						load_15 REAL NOT NULL DEFAULT 0,
+						recorded_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+					);`,
+					`CREATE INDEX IF NOT EXISTS idx_server_metrics_history_server_time ON server_metrics_history(server_id, recorded_at);`,
+				}
+				for _, q := range queries {
+					if _, err := tx.Exec(q); err != nil {
+						return fmt.Errorf("failed executing query in migration 14: %w", err)
+					}
+				}
+				if err := addColumnIfNotExists(tx, "servers", "jump_server_id", "TEXT NOT NULL DEFAULT ''"); err != nil {
+					return fmt.Errorf("failed adding jump_server_id to servers: %w", err)
+				}
+				return nil
+			},
+		},
 	}
 }
 

@@ -118,3 +118,10 @@ func (a *App) VerifyBackupArchive(serverID, backupID string) (bool, error) {
 		return a.backupService.VerifyBackup(a.ctx, serverID, backupID)
 	})
 }
+
+// TransferBackupSFTP copies a backup archive from one managed server to another via SFTP.
+func (a *App) TransferBackupSFTP(req backup.RemoteTransferRequest) (*backup.RemoteTransferResult, error) {
+	return withLock(a, func() (*backup.RemoteTransferResult, error) {
+		return a.backupService.TransferBackupSFTP(a.ctx, req)
+	})
+}

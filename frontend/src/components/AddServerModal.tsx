@@ -13,6 +13,7 @@ interface AddServerModalProps {
   onClose: () => void;
   onServerAdded: () => void;
   serverToEdit?: ServerRecord | null;
+  servers?: ServerRecord[];
 }
 
 export const AddServerModal: React.FC<AddServerModalProps> = ({
@@ -20,6 +21,7 @@ export const AddServerModal: React.FC<AddServerModalProps> = ({
   onClose,
   onServerAdded,
   serverToEdit,
+  servers = [],
 }) => {
   const { t } = useTranslation();
   const isEditMode = Boolean(serverToEdit);
@@ -28,10 +30,11 @@ export const AddServerModal: React.FC<AddServerModalProps> = ({
   const [host, setHost] = useState('');
   const [port, setPort] = useState(22);
   const [username, setUsername] = useState('root');
-  const [authType, setAuthType] = useState<'password' | 'key' | 'key_passphrase'>('key');
+  const [authType, setAuthType] = useState<'password' | 'key' | 'key_passphrase' | 'agent'>('key');
   const [secret, setSecret] = useState('');
   const [passphrase, setPassphrase] = useState('');
   const [sudoPassword, setSudoPassword] = useState('');
+  const [jumpServerId, setJumpServerId] = useState('');
   const [groupName, setGroupName] = useState('Production');
   const [tagsInput, setTagsInput] = useState('web, vps');
 
@@ -51,10 +54,11 @@ export const AddServerModal: React.FC<AddServerModalProps> = ({
       setHost(serverToEdit.host || '');
       setPort(serverToEdit.port || 22);
       setUsername(serverToEdit.username || 'root');
-      setAuthType((serverToEdit.auth_type as 'password' | 'key' | 'key_passphrase') || 'key');
+      setAuthType((serverToEdit.auth_type as 'password' | 'key' | 'key_passphrase' | 'agent') || 'key');
       setSecret('');
       setPassphrase('');
       setSudoPassword('');
+      setJumpServerId(serverToEdit.jump_server_id || '');
       setGroupName(serverToEdit.group_name || 'Production');
       setTagsInput(serverToEdit.tags?.join(', ') || '');
       setIsKeyTrusted(true);
@@ -70,6 +74,7 @@ export const AddServerModal: React.FC<AddServerModalProps> = ({
       setSecret('');
       setPassphrase('');
       setSudoPassword('');
+      setJumpServerId('');
       setGroupName('Production');
       setTagsInput('web, vps');
       setIsKeyTrusted(false);
@@ -136,7 +141,7 @@ export const AddServerModal: React.FC<AddServerModalProps> = ({
       return;
     }
 
-    if (!isEditMode && !secret) {
+    if (!isEditMode && authType !== 'agent' && !secret) {
       setSaveError(t('servers.addModal.authRequired'));
       return;
     }
@@ -167,6 +172,7 @@ export const AddServerModal: React.FC<AddServerModalProps> = ({
           passphrase,
           sudo_password: sudoPassword,
           ssh_host_key: inspection?.fingerprint || serverToEdit.ssh_host_key || '',
+          jump_server_id: jumpServerId,
           group_name: groupName || 'Default',
           tags,
           is_favorite: serverToEdit.is_favorite,
@@ -183,6 +189,7 @@ export const AddServerModal: React.FC<AddServerModalProps> = ({
           passphrase,
           sudo_password: sudoPassword,
           ssh_host_key: inspection?.fingerprint || '',
+          jump_server_id: jumpServerId,
           group_name: groupName || 'Default',
           tags,
           is_favorite: false,
@@ -397,46 +404,74 @@ export const AddServerModal: React.FC<AddServerModalProps> = ({
               <label className="block text-xs font-semibold text-slate-300 mb-1">{t('servers.addModal.authMethod')}</label>
               <Select
                 value={authType}
-                onChange={(e) => setAuthType(e.target.value as 'password' | 'key' | 'key_passphrase')}
+                onChange={(e) => setAuthType(e.target.value as 'password' | 'key' | 'key_passphrase' | 'agent')}
               >
                 <option value="key">{t('servers.addModal.authKey')}</option>
                 <option value="key_passphrase">{t('servers.addModal.authKeyPass')}</option>
                 <option value="password">{t('servers.addModal.authPassword')}</option>
+                <option value="agent">SSH Agent (SSH_AUTH_SOCK)</option>
               </Select>
             </div>
           </div>
 
-          <div>
-            <label className="block text-xs font-semibold text-slate-300 mb-1">
-              {authType === 'password' ? t('servers.addModal.passwordLabel') : t('servers.addModal.keyLabel')}
-            </label>
-            {authType === 'password' ? (
-              <Input
-                type="password"
-                required={!isEditMode}
-                placeholder={
-                  isEditMode
-                    ? t('servers.addModal.passwordLeaveEmpty')
-                    : t('servers.addModal.passwordEnter')
-                }
-                value={secret}
-                onChange={(e) => setSecret(e.target.value)}
-              />
-            ) : (
-              <textarea
-                rows={4}
-                required={!isEditMode}
-                placeholder={
-                  isEditMode
-                    ? t('servers.addModal.keyLeaveEmpty')
-                    : '-----BEGIN OPENSSH PRIVATE KEY-----\n...\n-----END OPENSSH PRIVATE KEY-----'
-                }
-                value={secret}
-                onChange={(e) => setSecret(e.target.value)}
-                className="w-full px-3.5 py-2.5 bg-slate-950/80 border border-slate-800 hover:border-slate-700 rounded-xl text-xs font-mono text-slate-200 outline-none focus:border-indigo-500 focus:ring-1 focus:ring-indigo-500/30 transition resize-none"
-              />
-            )}
-          </div>
+          {authType !== 'agent' ? (
+            <div>
+              <label className="block text-xs font-semibold text-slate-300 mb-1">
+                {authType === 'password' ? t('servers.addModal.passwordLabel') : t('servers.addModal.keyLabel')}
+              </label>
+              {authType === 'password' ? (
+                <Input
+                  type="password"
+                  required={!isEditMode}
+                  placeholder={
+                    isEditMode
+                      ? t('servers.addModal.passwordLeaveEmpty')
+                      : t('servers.addModal.passwordEnter')
+                  }
+                  value={secret}
+                  onChange={(e) => setSecret(e.target.value)}
+                />
+              ) : (
+                <textarea
+                  rows={4}
+                  required={!isEditMode}
+                  placeholder={
+                    isEditMode
+                      ? t('servers.addModal.keyLeaveEmpty')
+                      : '-----BEGIN OPENSSH PRIVATE KEY-----\n...\n-----END OPENSSH PRIVATE KEY-----'
+                  }
+                  value={secret}
+                  onChange={(e) => setSecret(e.target.value)}
+                  className="w-full px-3.5 py-2.5 bg-slate-950/80 border border-slate-800 hover:border-slate-700 rounded-xl text-xs font-mono text-slate-200 outline-none focus:border-indigo-500 focus:ring-1 focus:ring-indigo-500/30 transition resize-none"
+                />
+              )}
+            </div>
+          ) : (
+            <div className="p-3 rounded-xl bg-slate-950/60 border border-slate-800 text-[11px] text-slate-400">
+              Authentication uses the active local SSH agent via <span className="font-mono text-slate-300">SSH_AUTH_SOCK</span>.
+            </div>
+          )}
+
+          {servers.length > 0 && (
+            <div>
+              <label className="block text-xs font-semibold text-slate-300 mb-1">
+                ProxyJump / Bastion (optional)
+              </label>
+              <Select
+                value={jumpServerId}
+                onChange={(e) => setJumpServerId(e.target.value)}
+              >
+                <option value="">— Direct connection —</option>
+                {servers
+                  .filter((s) => s.id !== serverToEdit?.id)
+                  .map((s) => (
+                    <option key={s.id} value={s.id}>
+                      {s.name} ({s.host}:{s.port})
+                    </option>
+                  ))}
+              </Select>
+            </div>
+          )}
 
           {authType === 'key_passphrase' && (
             <div>

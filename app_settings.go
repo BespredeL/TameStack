@@ -2,6 +2,7 @@ package main
 
 import (
 	"bufio"
+	"encoding/json"
 	"fmt"
 	"os"
 	"os/exec"
@@ -10,7 +11,10 @@ import (
 	"strings"
 	"time"
 
+	"tamestack/internal/db"
 	"tamestack/internal/logger"
+	"tamestack/internal/vaultops"
+	wailsRuntime "github.com/wailsapp/wails/v2/pkg/runtime"
 )
 
 type AppSettingsInfo struct {
@@ -132,6 +136,15 @@ func (a *App) VacuumDatabase() error {
 	return err
 }
 
+func (a *App) PruneOldData(retentionDays int) (*db.RetentionResult, error) {
+	return withLock(a, func() (*db.RetentionResult, error) {
+		if retentionDays <= 0 {
+			retentionDays = 30
+		}
+		return a.database.PruneOldData(a.ctx, retentionDays)
+	})
+}
+
 func (a *App) SetAppLogLevel(level string) error {
 	logger.SetLogLevel(level)
 	return nil
@@ -173,4 +186,115 @@ func (a *App) ExportSupportBundle() (string, error) {
 	}
 
 	return bundlePath, nil
+}
+
+type portableConfigBundle struct {
+	Version    string                     `json:"version"`
+	ExportedAt string                     `json:"exported_at"`
+	Servers    []*db.ServerRecord         `json:"servers"`
+	AISettings map[string]string          `json:"ai_settings"`
+	Memory     []*db.AIMemoryFactRecord   `json:"ai_memory_facts"`
+}
+
+// ExportEncryptedConfig saves servers (metadata + connection params, without raw plaintext secrets),
+// AI global settings, and AI memory facts into a password-protected AES-256-GCM bundle.
+func (a *App) ExportEncryptedConfig(password string) (string, error) {
+	return withLock(a, func() (string, error) {
+		if strings.TrimSpace(password) == "" {
+			return "", fmt.Errorf("пароль для шифрования не может быть пустым")
+		}
+		targetPath, err := wailsRuntime.SaveFileDialog(a.ctx, wailsRuntime.SaveDialogOptions{
+			DefaultFilename: fmt.Sprintf("tamestack-config-%s.tsexp", time.Now().Format("20060102")),
+			Title:           "Экспорт зашифрованной конфигурации TameStack",
+			Filters: []wailsRuntime.FileFilter{
+				{DisplayName: "TameStack Export (*.tsexp)", Pattern: "*.tsexp"},
+			},
+		})
+		if err != nil || targetPath == "" {
+			return "", err
+		}
+		servers, err := a.database.ListServers(a.ctx)
+		if err != nil {
+			return "", err
+		}
+		aiSettings, _ := a.database.GetAllAIGlobalSettings(a.ctx)
+		facts, _ := a.database.ListAIMemoryFacts(a.ctx, nil)
+		bundle := portableConfigBundle{
+			Version:    AppVersion,
+			ExportedAt: time.Now().UTC().Format(time.RFC3339),
+			Servers:    servers,
+			AISettings: aiSettings,
+			Memory:     facts,
+		}
+		raw, err := json.Marshal(bundle)
+		if err != nil {
+			return "", err
+		}
+		sealed, err := vaultops.SealPayload(raw, password)
+		if err != nil {
+			return "", err
+		}
+		if err := os.WriteFile(targetPath, sealed, 0600); err != nil {
+			return "", err
+		}
+		return targetPath, nil
+	})
+}
+
+// ImportEncryptedConfig decrypts a portable bundle created by ExportEncryptedConfig
+// and restores AI settings, memory facts, and server metadata records.
+func (a *App) ImportEncryptedConfig(password string) (int, error) {
+	return withLock(a, func() (int, error) {
+		if strings.TrimSpace(password) == "" {
+			return 0, fmt.Errorf("пароль для расшифровки не может быть пустым")
+		}
+		sourcePath, err := wailsRuntime.OpenFileDialog(a.ctx, wailsRuntime.OpenDialogOptions{
+			Title: "Импорт зашифрованной конфигурации TameStack",
+			Filters: []wailsRuntime.FileFilter{
+				{DisplayName: "TameStack Export (*.tsexp)", Pattern: "*.tsexp"},
+			},
+		})
+		if err != nil || sourcePath == "" {
+			return 0, err
+		}
+		sealed, err := os.ReadFile(sourcePath)
+		if err != nil {
+			return 0, err
+		}
+		raw, err := vaultops.OpenPayload(sealed, password)
+		if err != nil {
+			return 0, err
+		}
+		var bundle portableConfigBundle
+		if err := json.Unmarshal(raw, &bundle); err != nil {
+			return 0, fmt.Errorf("повреждённое содержимое файла экспорта: %w", err)
+		}
+		imported := 0
+		for k, v := range bundle.AISettings {
+			if err := a.database.SetAIGlobalSetting(a.ctx, k, v); err == nil {
+				imported++
+			}
+		}
+		for _, srv := range bundle.Servers {
+			if srv == nil || srv.Host == "" {
+				continue
+			}
+			if _, err := a.database.GetServer(a.ctx, srv.ID); err == nil {
+				continue // skip existing server IDs
+			}
+			srv.Status = "unknown"
+			if err := a.database.SaveServer(a.ctx, srv); err == nil {
+				imported++
+			}
+		}
+		for _, f := range bundle.Memory {
+			if f == nil {
+				continue
+			}
+			if err := a.database.SaveAIMemoryFact(a.ctx, f); err == nil {
+				imported++
+			}
+		}
+		return imported, nil
+	})
 }

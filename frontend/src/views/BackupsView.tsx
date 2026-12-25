@@ -12,6 +12,7 @@ import {
   HardDrive,
   Calendar,
   Download,
+  Send,
   AlertTriangle,
   CheckCircle2,
   Radar,
@@ -37,6 +38,7 @@ import {
 import { ServerRecord, TaskRecord } from '../types';
 import { CreateBackupModal } from '../components/CreateBackupModal';
 import { RestoreBackupModal } from '../components/RestoreBackupModal';
+import { TransferBackupSFTPModal } from '../components/TransferBackupSFTPModal';
 import { NoServersEmptyState } from '../components/NoServersEmptyState';
 import { useTranslation } from '../i18n/LanguageContext';
 import { useAlert } from '../context/AlertContext';
@@ -70,6 +72,7 @@ export const BackupsView: React.FC<BackupsViewProps> = ({
   // Modals
   const [isCreateOpen, setIsCreateOpen] = useState<boolean>(false);
   const [restoreTarget, setRestoreTarget] = useState<db.BackupRecord | null>(null);
+  const [transferTarget, setTransferTarget] = useState<db.BackupRecord | null>(null);
 
   const [isDiscovering, setIsDiscovering] = useState<boolean>(false);
   const [discoverResult, setDiscoverResult] = useState<backup.DiscoverBackupsResult | null>(null);
@@ -418,6 +421,14 @@ export const BackupsView: React.FC<BackupsViewProps> = ({
                       <Button
                         variant="ghost"
                         size="icon-sm"
+                        onClick={() => setTransferTarget(b)}
+                        title="Transfer via SFTP"
+                        aria-label="Transfer via SFTP"
+                        icon={<Send className="w-3.5 h-3.5 text-cyan-400" />}
+                      />
+                      <Button
+                        variant="ghost"
+                        size="icon-sm"
                         onClick={() => setRestoreTarget(b)}
                         title={t('backups.restoreTooltip')}
                         aria-label={t('backups.restoreTooltip')}
@@ -462,6 +473,15 @@ export const BackupsView: React.FC<BackupsViewProps> = ({
             onOpenTask(t);
             setTimeout(fetchBackups, 3000);
           }}
+        />
+      )}
+
+      {transferTarget && (
+        <TransferBackupSFTPModal
+          sourceServerID={selectedServerID}
+          servers={servers}
+          backup={transferTarget}
+          onClose={() => setTransferTarget(null)}
         />
       )}
     </div>

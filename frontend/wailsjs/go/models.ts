@@ -462,6 +462,42 @@ export namespace backup {
 		    return a;
 		}
 	}
+	export class RemoteTransferRequest {
+	    source_server_id: string;
+	    target_server_id: string;
+	    backup_id: string;
+	    target_dir: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new RemoteTransferRequest(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.source_server_id = source["source_server_id"];
+	        this.target_server_id = source["target_server_id"];
+	        this.backup_id = source["backup_id"];
+	        this.target_dir = source["target_dir"];
+	    }
+	}
+	export class RemoteTransferResult {
+	    target_server_id: string;
+	    target_path: string;
+	    size_bytes: number;
+	    sha256: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new RemoteTransferResult(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.target_server_id = source["target_server_id"];
+	        this.target_path = source["target_path"];
+	        this.size_bytes = source["size_bytes"];
+	        this.sha256 = source["sha256"];
+	    }
+	}
 	export class RestoreBackupRequest {
 	    server_id: string;
 	    backup_id: string;
@@ -1018,6 +1054,57 @@ export namespace db {
 		    return a;
 		}
 	}
+	export class AIToolAuditRecord {
+	    id: string;
+	    conversation_id: string;
+	    message_id: string;
+	    tool_name: string;
+	    arguments_json: string;
+	    risk_level: string;
+	    approved: boolean;
+	    // Go type: time
+	    executed_at: any;
+	    execution_duration_ms: number;
+	    success: boolean;
+	    error_message: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new AIToolAuditRecord(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.id = source["id"];
+	        this.conversation_id = source["conversation_id"];
+	        this.message_id = source["message_id"];
+	        this.tool_name = source["tool_name"];
+	        this.arguments_json = source["arguments_json"];
+	        this.risk_level = source["risk_level"];
+	        this.approved = source["approved"];
+	        this.executed_at = this.convertValues(source["executed_at"], null);
+	        this.execution_duration_ms = source["execution_duration_ms"];
+	        this.success = source["success"];
+	        this.error_message = source["error_message"];
+	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
 	export class BackupRecord {
 	    id: string;
 	    server_id: string;
@@ -1187,6 +1274,26 @@ export namespace db {
 		    return a;
 		}
 	}
+	export class RetentionResult {
+	    tasks_deleted: number;
+	    task_logs_deleted: number;
+	    ai_audits_deleted: number;
+	    scan_history_deleted: number;
+	    metrics_deleted: number;
+	
+	    static createFrom(source: any = {}) {
+	        return new RetentionResult(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.tasks_deleted = source["tasks_deleted"];
+	        this.task_logs_deleted = source["task_logs_deleted"];
+	        this.ai_audits_deleted = source["ai_audits_deleted"];
+	        this.scan_history_deleted = source["scan_history_deleted"];
+	        this.metrics_deleted = source["metrics_deleted"];
+	    }
+	}
 	export class SSLCertificateRecord {
 	    id: string;
 	    server_id: string;
@@ -1293,6 +1400,53 @@ export namespace db {
 		    return a;
 		}
 	}
+	export class ServerMetricPoint {
+	    id: number;
+	    server_id: string;
+	    cpu_percent: number;
+	    ram_percent: number;
+	    disk_percent: number;
+	    load_1: number;
+	    load_5: number;
+	    load_15: number;
+	    // Go type: time
+	    recorded_at: any;
+	
+	    static createFrom(source: any = {}) {
+	        return new ServerMetricPoint(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.id = source["id"];
+	        this.server_id = source["server_id"];
+	        this.cpu_percent = source["cpu_percent"];
+	        this.ram_percent = source["ram_percent"];
+	        this.disk_percent = source["disk_percent"];
+	        this.load_1 = source["load_1"];
+	        this.load_5 = source["load_5"];
+	        this.load_15 = source["load_15"];
+	        this.recorded_at = this.convertValues(source["recorded_at"], null);
+	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
 	export class ServerRecord {
 	    id: string;
 	    name: string;
@@ -1301,6 +1455,7 @@ export namespace db {
 	    username: string;
 	    auth_type: string;
 	    ssh_host_key: string;
+	    jump_server_id: string;
 	    group_name: string;
 	    tags: string[];
 	    is_favorite: boolean;
@@ -1326,6 +1481,7 @@ export namespace db {
 	        this.username = source["username"];
 	        this.auth_type = source["auth_type"];
 	        this.ssh_host_key = source["ssh_host_key"];
+	        this.jump_server_id = source["jump_server_id"];
 	        this.group_name = source["group_name"];
 	        this.tags = source["tags"];
 	        this.is_favorite = source["is_favorite"];
@@ -4858,6 +5014,7 @@ export namespace server {
 	    passphrase: string;
 	    sudo_password: string;
 	    ssh_host_key: string;
+	    jump_server_id: string;
 	    group_name: string;
 	    tags: string[];
 	    is_favorite: boolean;
@@ -4878,6 +5035,7 @@ export namespace server {
 	        this.passphrase = source["passphrase"];
 	        this.sudo_password = source["sudo_password"];
 	        this.ssh_host_key = source["ssh_host_key"];
+	        this.jump_server_id = source["jump_server_id"];
 	        this.group_name = source["group_name"];
 	        this.tags = source["tags"];
 	        this.is_favorite = source["is_favorite"];

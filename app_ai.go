@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"fmt"
 	"strings"
 
@@ -153,17 +154,25 @@ func (a *App) AIStreamMessageWithContext(convID string, userPrompt string, uiCtx
 	if err := a.requireUnlocked(); err != nil {
 		return err
 	}
-	if _, loaded := a.aiStreamingConvs.LoadOrStore(convID, struct{}{}); loaded {
+	streamCtx, cancel := context.WithCancel(a.ctx)
+	if _, loaded := a.aiStreamingConvs.LoadOrStore(convID, cancel); loaded {
+		cancel()
 		return fmt.Errorf("генерация ответа для этого диалога уже выполняется")
 	}
 
 	a.bgWg.Add(1)
 	go func() {
 		defer a.bgWg.Done()
-		defer a.aiStreamingConvs.Delete(convID)
+		defer func() {
+			cancel()
+			a.aiStreamingConvs.Delete(convID)
+		}()
 
 		var errEmitted bool
-		_, err := a.aiChatService.StreamMessageWithContext(a.ctx, convID, userPrompt, uiCtx, func(chunk domain.StreamChunk) {
+		_, err := a.aiChatService.StreamMessageWithContext(streamCtx, convID, userPrompt, uiCtx, func(chunk domain.StreamChunk) {
+			if streamCtx.Err() != nil {
+				return
+			}
 			if chunk.Error != nil {
 				errEmitted = true
 				wailsRuntime.EventsEmit(a.ctx, "ai:stream:error", map[string]any{
@@ -182,6 +191,14 @@ func (a *App) AIStreamMessageWithContext(convID string, userPrompt string, uiCtx
 			})
 		})
 
+		if streamCtx.Err() != nil {
+			wailsRuntime.EventsEmit(a.ctx, "ai:stream:complete", map[string]any{
+				"conversation_id": convID,
+				"cancelled":       true,
+			})
+			return
+		}
+
 		if err != nil {
 			if !errEmitted {
 				wailsRuntime.EventsEmit(a.ctx, "ai:stream:error", map[string]any{
@@ -198,6 +215,17 @@ func (a *App) AIStreamMessageWithContext(convID string, userPrompt string, uiCtx
 	}()
 
 	return nil
+}
+
+// AICancelStream aborts an active streaming AI response for the given conversation.
+func (a *App) AICancelStream(convID string) bool {
+	if v, ok := a.aiStreamingConvs.Load(convID); ok {
+		if cancel, ok := v.(context.CancelFunc); ok {
+			cancel()
+			return true
+		}
+	}
+	return false
 }
 
 func (a *App) AIRouteModel(prompt string, policy string) (*router.RouteDecision, error) {
@@ -302,6 +330,12 @@ func (a *App) AIListAgentFindings(limit int) []agents.AgentFinding {
 		return nil
 	}
 	return a.aiAgentSupervisor.GetFindings(limit)
+}
+
+func (a *App) AIListToolAudits(limit int) ([]*db.AIToolAuditRecord, error) {
+	return withLock(a, func() ([]*db.AIToolAuditRecord, error) {
+		return a.database.ListRecentAIToolAudits(a.ctx, limit)
+	})
 }
 
 func (a *App) AIClearFacts(serverID string) error {

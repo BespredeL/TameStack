@@ -32,6 +32,7 @@ import {
   AIDeleteConversation,
   AIListMessages,
   AIStreamMessage,
+  AICancelStream,
   AIListProviderConfigs,
   AIListTools,
   AIListModels,
@@ -44,6 +45,7 @@ import { MessageItem } from '../components/ai/MessageItem';
 import { AISettingsModal } from '../components/ai/AISettingsModal';
 import { AgentsManagerModal } from '../components/ai/AgentsManagerModal';
 import { ToolsManagerModal } from '../components/ai/ToolsManagerModal';
+import { AIAuditLogModal } from '../components/ai/AIAuditLogModal';
 import { Button } from '../components/ui';
 import { useTranslation } from '../i18n/LanguageContext';
 import { useAlert } from '../context/AlertContext';
@@ -78,6 +80,7 @@ export const AIView: React.FC<AIViewProps> = ({
   const [isSettingsOpen, setIsSettingsOpen] = useState(false);
   const [isAgentsOpen, setIsAgentsOpen] = useState(false);
   const [isToolsModalOpen, setIsToolsModalOpen] = useState(false);
+  const [isAuditModalOpen, setIsAuditModalOpen] = useState(false);
   const [disabledTools, setDisabledTools] = useState<string[]>([]);
 
   // Responsive & resizable sidebar state
@@ -583,10 +586,15 @@ export const AIView: React.FC<AIViewProps> = ({
                 </span>
               )}
             </button>
-            <span className="flex items-center gap-1 text-slate-500 shrink-0" title="Human-in-the-Loop Security Gate">
+            <button
+              type="button"
+              onClick={() => setIsAuditModalOpen(true)}
+              className="flex items-center gap-1 px-1.5 py-1 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800/70 transition shrink-0 cursor-pointer"
+              title="AI Tool Audit Log"
+            >
               <Shield className="w-3.5 h-3.5 text-indigo-400 shrink-0" />
               <span>HITL</span>
-            </span>
+            </button>
           </div>
         </div>
 
@@ -816,7 +824,12 @@ export const AIView: React.FC<AIViewProps> = ({
                   {isStreaming ? (
                     <button
                       type="button"
-                      onClick={() => setIsStreaming(false)}
+                      onClick={() => {
+                        if (activeConvId) {
+                          AICancelStream(activeConvId).catch(() => {});
+                        }
+                        setIsStreaming(false);
+                      }}
                       className="flex items-center gap-1.5 px-3 py-1 bg-rose-600 hover:bg-rose-500 text-white rounded-lg text-xs font-semibold transition-colors shrink-0"
                     >
                       <Square className="w-3 h-3 fill-current" />
@@ -862,6 +875,12 @@ export const AIView: React.FC<AIViewProps> = ({
         tools={tools}
         disabledTools={disabledTools}
         onSave={handleSaveDisabledTools}
+      />
+
+      {/* AI Tool Audit Log Modal */}
+      <AIAuditLogModal
+        isOpen={isAuditModalOpen}
+        onClose={() => setIsAuditModalOpen(false)}
       />
     </div>
   );

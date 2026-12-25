@@ -29,6 +29,7 @@ type ServerInput struct {
 	Passphrase   string   `json:"passphrase"`
 	SudoPassword string   `json:"sudo_password"`
 	SSHHostKey   string   `json:"ssh_host_key"`
+	JumpServerID string   `json:"jump_server_id"`
 	GroupName    string   `json:"group_name"`
 	Tags         []string `json:"tags"`
 	IsFavorite   bool     `json:"is_favorite"`
@@ -100,9 +101,13 @@ func (s *Service) AddServer(ctx context.Context, in ServerInput) (*db.ServerReco
 		in.Tags = []string{}
 	}
 
-	encryptedSecret, err := s.vault.Encrypt(in.Secret)
-	if err != nil {
-		return nil, fmt.Errorf("failed to encrypt secret: %w", err)
+	encryptedSecret := ""
+	if in.AuthType != "agent" {
+		var err error
+		encryptedSecret, err = s.vault.Encrypt(in.Secret)
+		if err != nil {
+			return nil, fmt.Errorf("failed to encrypt secret: %w", err)
+		}
 	}
 
 	encryptedSudoSecret := ""
@@ -139,6 +144,7 @@ func (s *Service) AddServer(ctx context.Context, in ServerInput) (*db.ServerReco
 		EncryptedSudoSecret:    encryptedSudoSecret,
 		EncryptedKeyPassphrase: encryptedPassphrase,
 		SSHHostKey:             in.SSHHostKey,
+		JumpServerID:           in.JumpServerID,
 		GroupName:              in.GroupName,
 		Tags:                   in.Tags,
 		IsFavorite:             in.IsFavorite,
@@ -170,6 +176,7 @@ func (s *Service) UpdateServer(ctx context.Context, in ServerInput) (*db.ServerR
 	existing.Tags = in.Tags
 	existing.IsFavorite = in.IsFavorite
 	existing.SSHHostKey = in.SSHHostKey
+	existing.JumpServerID = in.JumpServerID
 
 	// Always evict previous connection from pool so updated IP/port/credentials take effect immediately.
 	s.pool.Invalidate(in.ID)

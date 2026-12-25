@@ -17,7 +17,7 @@ import (
 	"github.com/wailsapp/wails/v2/pkg/options/windows"
 )
 
-var AppVersion = "1.18.1"
+var AppVersion = "1.19.0"
 
 //go:embed all:frontend/dist
 var assets embed.FS

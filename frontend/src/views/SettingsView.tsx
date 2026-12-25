@@ -25,7 +25,6 @@ import {
   AIClearFacts,
   GetVaultStatus,
   SetMasterPassword,
-  UnlockVault,
   LockVault,
   SetAutoLockMinutes,
   SetAppLogLevel,
@@ -40,11 +39,12 @@ import { AISettingsModal } from '../components/ai/AISettingsModal';
 import { ClearFactsConfirmModal } from '../components/settings/ClearFactsConfirmModal';
 import { DbEncryptionModal } from '../components/settings/DbEncryptionModal';
 import { MasterPasswordModal } from '../components/settings/MasterPasswordModal';
-import { UnlockVaultModal } from '../components/settings/UnlockVaultModal';
+import { UnlockVaultModal } from '../components/UnlockVaultModal';
 import { LanguageSection } from '../components/settings/LanguageSection';
 import { UiTerminalSection } from '../components/settings/UiTerminalSection';
 import { SystemInfoSection } from '../components/settings/SystemInfoSection';
 import { UpdateSection } from '../components/settings/UpdateSection';
+import { PortableConfigSection } from '../components/settings/PortableConfigSection';
 import { PageToolbar, Button, Badge } from '../components/ui';
 import { getErrorMessage } from '../utils/errors';
 
@@ -85,7 +85,6 @@ export const SettingsView: React.FC = () => {
   const [isUnlockModalOpen, setIsUnlockModalOpen] = useState(false);
   const [masterPasswordInput, setMasterPasswordInput] = useState('');
   const [masterPasswordConfirm, setMasterPasswordConfirm] = useState('');
-  const [unlockPasswordInput, setUnlockPasswordInput] = useState('');
   const [vaultActionLoading, setVaultActionLoading] = useState(false);
   const [vaultActionError, setVaultActionError] = useState<string | null>(null);
   const [vaultActionSuccess, setVaultActionSuccess] = useState<string | null>(null);
@@ -193,24 +192,6 @@ export const SettingsView: React.FC = () => {
       setDbEncError(getErrorMessage(err, t('settings.dbEncError')));
     } finally {
       setDbEncLoading(false);
-    }
-  };
-
-  const handleUnlockVault = async (e: React.FormEvent) => {
-    e.preventDefault();
-    try {
-      setVaultActionLoading(true);
-      setVaultActionError(null);
-      await UnlockVault(unlockPasswordInput);
-      setIsUnlockModalOpen(false);
-      setUnlockPasswordInput('');
-      setVaultActionSuccess(t('settings.vaultUnlockedSuccess'));
-      await loadSettings();
-      setTimeout(() => setVaultActionSuccess(null), 4000);
-    } catch (err: unknown) {
-      setVaultActionError(getErrorMessage(err, t('settings.invalidMasterPass')));
-    } finally {
-      setVaultActionLoading(false);
     }
   };
 
@@ -656,7 +637,6 @@ export const SettingsView: React.FC = () => {
                   size="sm"
                   onClick={() => {
                     setVaultActionError(null);
-                    setUnlockPasswordInput('');
                     setIsUnlockModalOpen(true);
                   }}
                   icon={<Unlock className="w-3.5 h-3.5" />}
@@ -867,7 +847,10 @@ export const SettingsView: React.FC = () => {
         </div>
       </div>
 
-      {/* 6. System & Architecture Information */}
+      {/* 6. Portable Encrypted Config & History Retention */}
+      <PortableConfigSection onDataChanged={loadSettings} />
+
+      {/* 7. System & Architecture Information */}
       <SystemInfoSection info={info} />
 
       {/* 7. Application Update */}
@@ -917,16 +900,15 @@ export const SettingsView: React.FC = () => {
       )}
 
       {/* Unlock Vault Modal */}
-      {isUnlockModalOpen && (
-        <UnlockVaultModal
-          onClose={() => setIsUnlockModalOpen(false)}
-          unlockPasswordInput={unlockPasswordInput}
-          setUnlockPasswordInput={setUnlockPasswordInput}
-          vaultActionLoading={vaultActionLoading}
-          vaultActionError={vaultActionError}
-          onSubmit={handleUnlockVault}
-        />
-      )}
+      <UnlockVaultModal
+        isOpen={isUnlockModalOpen}
+        onClose={() => setIsUnlockModalOpen(false)}
+        onUnlocked={async () => {
+          setVaultActionSuccess(t('settings.vaultUnlockedSuccess'));
+          await loadSettings();
+          setTimeout(() => setVaultActionSuccess(null), 4000);
+        }}
+      />
     </div>
   );
 };

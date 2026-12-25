@@ -6,6 +6,10 @@ export function AIApproveTask(arg1) {
   return window['go']['main']['App']['AIApproveTask'](arg1);
 }
 
+export function AICancelStream(arg1) {
+  return window['go']['main']['App']['AICancelStream'](arg1);
+}
+
 export function AIClearFacts(arg1) {
   return window['go']['main']['App']['AIClearFacts'](arg1);
 }
@@ -64,6 +68,10 @@ export function AIListModels(arg1) {
 
 export function AIListProviderConfigs() {
   return window['go']['main']['App']['AIListProviderConfigs']();
+}
+
+export function AIListToolAudits(arg1) {
+  return window['go']['main']['App']['AIListToolAudits'](arg1);
 }
 
 export function AIListTools() {
@@ -454,6 +462,10 @@ export function EnableSFTPChroot(arg1, arg2, arg3, arg4) {
   return window['go']['main']['App']['EnableSFTPChroot'](arg1, arg2, arg3, arg4);
 }
 
+export function ExportEncryptedConfig(arg1) {
+  return window['go']['main']['App']['ExportEncryptedConfig'](arg1);
+}
+
 export function ExportSupportBundle() {
   return window['go']['main']['App']['ExportSupportBundle']();
 }
@@ -558,6 +570,10 @@ export function GetServer(arg1) {
   return window['go']['main']['App']['GetServer'](arg1);
 }
 
+export function GetServerMetricsHistory(arg1, arg2) {
+  return window['go']['main']['App']['GetServerMetricsHistory'](arg1, arg2);
+}
+
 export function GetServerMode(arg1) {
   return window['go']['main']['App']['GetServerMode'](arg1);
 }
@@ -608,6 +624,10 @@ export function GetVaultStatus() {
 
 export function GetWebserverConfig(arg1, arg2) {
   return window['go']['main']['App']['GetWebserverConfig'](arg1, arg2);
+}
+
+export function ImportEncryptedConfig(arg1) {
+  return window['go']['main']['App']['ImportEncryptedConfig'](arg1);
 }
 
 export function InspectBackupArchive(arg1, arg2) {
@@ -890,6 +910,10 @@ export function ProvisioningSaveBlueprint(arg1, arg2, arg3) {
   return window['go']['main']['App']['ProvisioningSaveBlueprint'](arg1, arg2, arg3);
 }
 
+export function PruneOldData(arg1) {
+  return window['go']['main']['App']['PruneOldData'](arg1);
+}
+
 export function QuarantineSecurityFile(arg1, arg2, arg3) {
   return window['go']['main']['App']['QuarantineSecurityFile'](arg1, arg2, arg3);
 }
@@ -1144,6 +1168,10 @@ export function TogglePHPPool(arg1, arg2, arg3, arg4) {
 
 export function ToggleSiteStatus(arg1, arg2) {
   return window['go']['main']['App']['ToggleSiteStatus'](arg1, arg2);
+}
+
+export function TransferBackupSFTP(arg1) {
+  return window['go']['main']['App']['TransferBackupSFTP'](arg1);
 }
 
 export function TriggerDiagnostics(arg1) {

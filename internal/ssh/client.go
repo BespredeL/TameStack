@@ -26,6 +26,7 @@ import (
 type SSHClient struct {
 	mu            sync.Mutex
 	client        *ssh.Client
+	jumpClient    *SSHClient
 	sftpClient    *sftp.Client
 	host          string
 	port          int
@@ -48,6 +49,7 @@ type ClientOptions struct {
 	SudoPassword   string // Plaintext password for sudo elevation
 	KnownHostsPath string
 	Timeout        time.Duration
+	JumpOptions    *ClientOptions // Optional bastion/ProxyJump host
 }
 
 // Connect establishes a secure SSH connection enforcing strict known_hosts checking.
@@ -63,6 +65,7 @@ func Connect(ctx context.Context, opts ClientOptions) (*SSHClient, error) {
 	}
 
 	var authMethods []ssh.AuthMethod
+	var agentConn io.Closer
 	switch opts.AuthType {
 	case "password":
 		authMethods = append(authMethods, ssh.Password(opts.Secret))
@@ -78,8 +81,18 @@ func Connect(ctx context.Context, opts ClientOptions) (*SSHClient, error) {
 			return nil, fmt.Errorf("failed to decrypt SSH private key with passphrase: %w", err)
 		}
 		authMethods = append(authMethods, ssh.PublicKeys(signer))
+	case "agent":
+		ag, conn, err := dialSSHAgent()
+		if err != nil {
+			return nil, err
+		}
+		agentConn = conn
+		authMethods = append(authMethods, ssh.PublicKeysCallback(ag.Signers))
 	default:
 		return nil, fmt.Errorf("unsupported auth type: %s", opts.AuthType)
+	}
+	if agentConn != nil {
+		defer agentConn.Close()
 	}
 
 	// Strictly verify known_hosts - NEVER ignore host key!
@@ -100,15 +113,33 @@ func Connect(ctx context.Context, opts ClientOptions) (*SSHClient, error) {
 	}
 
 	dialAddr := net.JoinHostPort(opts.Host, fmt.Sprintf("%d", opts.Port))
-	dialer := &net.Dialer{Timeout: opts.Timeout}
-	conn, err := dialer.DialContext(ctx, "tcp", dialAddr)
-	if err != nil {
-		return nil, fmt.Errorf("failed to dial TCP connection to %s: %w", dialAddr, err)
+	var conn net.Conn
+	var jumpClient *SSHClient
+	if opts.JumpOptions != nil {
+		jc, err := Connect(ctx, *opts.JumpOptions)
+		if err != nil {
+			return nil, fmt.Errorf("failed to connect to jump host %s: %w", opts.JumpOptions.Host, err)
+		}
+		jumpClient = jc
+		conn, err = jc.client.Dial("tcp", dialAddr)
+		if err != nil {
+			_ = jc.Close()
+			return nil, fmt.Errorf("failed to dial %s through jump host %s: %w", dialAddr, opts.JumpOptions.Host, err)
+		}
+	} else {
+		dialer := &net.Dialer{Timeout: opts.Timeout}
+		conn, err = dialer.DialContext(ctx, "tcp", dialAddr)
+		if err != nil {
+			return nil, fmt.Errorf("failed to dial TCP connection to %s: %w", dialAddr, err)
+		}
 	}
 
 	sshConn, chans, reqs, err := ssh.NewClientConn(conn, dialAddr, sshConfig)
 	if err != nil {
 		conn.Close()
+		if jumpClient != nil {
+			_ = jumpClient.Close()
+		}
 		return nil, fmt.Errorf("SSH handshake failed on %s: %w", dialAddr, err)
 	}
 
@@ -119,6 +150,7 @@ func Connect(ctx context.Context, opts ClientOptions) (*SSHClient, error) {
 	}
 	sshClient := &SSHClient{
 		client:        client,
+		jumpClient:    jumpClient,
 		host:          opts.Host,
 		port:          opts.Port,
 		user:          opts.Username,
@@ -551,6 +583,11 @@ func (c *SSHClient) SFTP() (*sftp.Client, error) {
 }
 
 // getSFTP initializes or returns active SFTP client.
+// GetSFTP returns a lazily initialized SFTP client bound to this SSH session.
+func (c *SSHClient) GetSFTP() (*sftp.Client, error) {
+	return c.getSFTP()
+}
+
 func (c *SSHClient) getSFTP() (*sftp.Client, error) {
 	c.mu.Lock()
 	if c.sftpClient != nil {
@@ -808,6 +845,12 @@ func (c *SSHClient) Close() error {
 			errs = append(errs, err)
 		}
 		c.client = nil
+	}
+	if c.jumpClient != nil {
+		if err := c.jumpClient.Close(); err != nil {
+			errs = append(errs, err)
+		}
+		c.jumpClient = nil
 	}
 	if len(errs) > 0 {
 		return errs[0]

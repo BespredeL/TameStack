@@ -17,9 +17,20 @@ import {
 import { ServerRecord } from '../types';
 import {
   GetRealtimeSystemMetrics,
+  GetServerMetricsHistory,
   CheckEndpoint,
   ListSites,
 } from '../../wailsjs/go/main/App';
+import {
+  ResponsiveContainer,
+  LineChart,
+  Line,
+  XAxis,
+  YAxis,
+  Tooltip,
+  CartesianGrid,
+  Legend,
+} from 'recharts';
 import { NoServersEmptyState } from '../components/NoServersEmptyState';
 import { LoadingState } from '../components/LoadingState';
 import { PageToolbar, Button, Input } from '../components/ui';
@@ -42,6 +53,16 @@ export const MonitoringView: React.FC<MonitoringViewProps> = ({
 
   // Realtime system metrics
   const [metrics, setMetrics] = useState<any>(null);
+  const [historyHours, setHistoryHours] = useState<number>(24);
+  const [metricsHistory, setMetricsHistory] = useState<
+    Array<{
+      id: number;
+      cpu_percent: number;
+      ram_percent: number;
+      disk_percent: number;
+      recorded_at: string;
+    }>
+  >([]);
   const [isLiveActive, setIsLiveActive] = useState(true);
   const [isMetricsLoading, setIsMetricsLoading] = useState(false);
 
@@ -87,6 +108,19 @@ export const MonitoringView: React.FC<MonitoringViewProps> = ({
       const data = await GetRealtimeSystemMetrics(serverID);
       if (serverID !== serverRef.current) return;
       setMetrics(data);
+      GetServerMetricsHistory(serverID, historyHours)
+        .then((pts) => {
+          if (serverID === serverRef.current) {
+            setMetricsHistory((pts || []) as Array<{
+              id: number;
+              cpu_percent: number;
+              ram_percent: number;
+              disk_percent: number;
+              recorded_at: string;
+            }>);
+          }
+        })
+        .catch(() => {});
     } catch (err: unknown) {
       if (serverID !== serverRef.current) return;
       setMetrics(null);
@@ -208,6 +242,18 @@ export const MonitoringView: React.FC<MonitoringViewProps> = ({
           <button onClick={() => setError(null)} className="text-xs hover:underline text-rose-400">
             {t('common.close')}
           </button>
+        </div>
+      )}
+
+      {/* Threshold alerts */}
+      {metrics && (metrics.disk_used_percent >= 90 || metrics.memory_used_percent >= 90 || metrics.cpu_percent >= 95) && (
+        <div className="p-3.5 bg-amber-500/10 border border-amber-500/30 rounded-xl flex flex-wrap items-center gap-3 text-xs text-amber-200">
+          <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0" />
+          <div className="flex flex-wrap gap-3">
+            {metrics.cpu_percent >= 95 && <span>CPU: {metrics.cpu_percent.toFixed(1)}%</span>}
+            {metrics.memory_used_percent >= 90 && <span>RAM: {metrics.memory_used_percent.toFixed(1)}%</span>}
+            {metrics.disk_used_percent >= 90 && <span>Disk: {metrics.disk_used_percent.toFixed(1)}%</span>}
+          </div>
         </div>
       )}
 
@@ -353,6 +399,76 @@ export const MonitoringView: React.FC<MonitoringViewProps> = ({
         </div>
       </div>
       )}
+
+      {/* METRICS HISTORY CHART */}
+      <div className="bg-surface-850 border border-slate-800 rounded-2xl p-6 space-y-4 shadow-sm">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-slate-800 pb-3">
+          <div>
+            <h3 className="text-base font-semibold text-slate-100 flex items-center gap-2">
+              <Activity className="w-5 h-5 text-indigo-400" />
+              CPU / RAM / Disk History
+            </h3>
+          </div>
+          <div className="flex items-center gap-1.5">
+            {[1, 24, 168].map((h) => (
+              <button
+                key={h}
+                type="button"
+                onClick={() => {
+                  setHistoryHours(h);
+                  if (selectedServerId) {
+                    GetServerMetricsHistory(selectedServerId, h)
+                      .then((pts) =>
+                        setMetricsHistory((pts || []) as Array<{
+                          id: number;
+                          cpu_percent: number;
+                          ram_percent: number;
+                          disk_percent: number;
+                          recorded_at: string;
+                        }>)
+                      )
+                      .catch(() => {});
+                  }
+                }}
+                className={`px-2.5 py-1 rounded-lg text-xs font-medium border transition ${
+                  historyHours === h
+                    ? 'bg-indigo-600/20 border-indigo-500/50 text-indigo-300'
+                    : 'bg-slate-900 border-slate-800 text-slate-400 hover:text-slate-200'
+                }`}
+              >
+                {h === 1 ? '1h' : h === 24 ? '24h' : '7d'}
+              </button>
+            ))}
+          </div>
+        </div>
+        {metricsHistory.length < 2 ? (
+          <div className="py-8 text-center text-xs text-slate-400">
+            Collecting telemetry points...
+          </div>
+        ) : (
+          <div className="h-60 w-full">
+            <ResponsiveContainer width="100%" height="100%">
+              <LineChart
+                data={metricsHistory.map((p) => ({
+                  ...p,
+                  time: new Date(p.recorded_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+                }))}
+              >
+                <CartesianGrid strokeDasharray="3 3" stroke="#1e293b" />
+                <XAxis dataKey="time" stroke="#64748b" tick={{ fontSize: 11 }} />
+                <YAxis domain={[0, 100]} stroke="#64748b" tick={{ fontSize: 11 }} unit="%" />
+                <Tooltip
+                  contentStyle={{ backgroundColor: '#0f172a', borderColor: '#334155', fontSize: 12 }}
+                />
+                <Legend wrapperStyle={{ fontSize: 12 }} />
+                <Line type="monotone" dataKey="cpu_percent" name="CPU %" stroke="#38bdf8" dot={false} strokeWidth={2} />
+                <Line type="monotone" dataKey="ram_percent" name="RAM %" stroke="#34d399" dot={false} strokeWidth={2} />
+                <Line type="monotone" dataKey="disk_percent" name="Disk %" stroke="#a78bfa" dot={false} strokeWidth={2} />
+              </LineChart>
+            </ResponsiveContainer>
+          </div>
+        )}
+      </div>
 
       {/* SITES AVAILABILITY & HTTP STATUS MONITOR */}
       <div className="bg-surface-850 border border-slate-800 rounded-2xl p-6 space-y-4 shadow-sm">

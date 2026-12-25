@@ -490,6 +490,7 @@ export const App: React.FC = () => {
           onClose={handleCloseServerModal}
           onServerAdded={fetchData}
           serverToEdit={serverToEdit}
+          servers={servers}
         />
 
         <TaskModal

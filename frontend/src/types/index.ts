@@ -31,6 +31,7 @@ export interface ServerRecord {
   username: string;
   auth_type: string;
   ssh_host_key: string;
+  jump_server_id?: string;
   group_name: string;
   tags: string[];
   is_favorite: boolean;

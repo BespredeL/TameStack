@@ -5,6 +5,7 @@ import { useTranslation } from '../../i18n/LanguageContext';
 import { usePrivacy } from '../../context/PrivacyContext';
 import { AIApproveTask, AIRejectTask } from '../../../wailsjs/go/main/App';
 import { DiagnosticReportCard } from './DiagnosticReportCard';
+import { ExecutionApprovalModal } from './ExecutionApprovalModal';
 
 interface MessageItemProps {
   message: AIMessageRecord;
@@ -25,6 +26,7 @@ export const MessageItem: React.FC<MessageItemProps> = ({
   const [isCopiedMessage, setIsCopiedMessage] = useState(false);
   const [isToolOpen, setIsToolOpen] = useState(false);
   const [approvalStatus, setApprovalStatus] = useState<'pending' | 'approved' | 'rejected'>('pending');
+  const [isApprovalModalOpen, setIsApprovalModalOpen] = useState(false);
 
   const handleCopyMessage = () => {
     navigator.clipboard.writeText(message.content);
@@ -162,7 +164,14 @@ export const MessageItem: React.FC<MessageItemProps> = ({
                 )}
 
                 {approvalStatus === 'pending' ? (
-                  <div className="flex items-center gap-2 pt-1">
+                  <div className="flex flex-wrap items-center gap-2 pt-1">
+                    <button
+                      onClick={() => setIsApprovalModalOpen(true)}
+                      className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-amber-600/20 hover:bg-amber-600/30 border border-amber-500/40 text-amber-200 font-semibold text-xs transition-colors cursor-pointer"
+                    >
+                      <ShieldAlert className="w-3.5 h-3.5" />
+                      <span>{t('ai.approval.title')}</span>
+                    </button>
                     <button
                       onClick={async () => {
                         if (parsedData.task_id) {
@@ -198,6 +207,23 @@ export const MessageItem: React.FC<MessageItemProps> = ({
                       <X className="w-3.5 h-3.5" />
                       <span>{t('ai.message.reject')}</span>
                     </button>
+
+                    <ExecutionApprovalModal
+                      isOpen={isApprovalModalOpen}
+                      onClose={() => setIsApprovalModalOpen(false)}
+                      taskID={parsedData.task_id || ''}
+                      title={parsedData.title || parsedData.description || t('ai.message.aiAction')}
+                      diff={parsedData.diff}
+                      steps={Array.isArray(parsedData.steps) ? parsedData.steps : undefined}
+                      onApproved={() => {
+                        setApprovalStatus('approved');
+                        if (onApprovalComplete) onApprovalComplete();
+                      }}
+                      onRejected={() => {
+                        setApprovalStatus('rejected');
+                        if (onApprovalComplete) onApprovalComplete();
+                      }}
+                    />
                   </div>
                 ) : (
                   <div className="text-xs font-semibold py-1">

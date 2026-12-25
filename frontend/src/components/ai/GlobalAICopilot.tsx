@@ -4,6 +4,7 @@ import {
   Bot,
   User,
   Send,
+  Square,
   X,
   Plus,
   Maximize2,
@@ -20,6 +21,7 @@ import {
 } from 'lucide-react';
 import { Badge, Button } from '../ui';
 import { MarkdownRenderer } from './MarkdownRenderer';
+import { ExecutionApprovalModal } from './ExecutionApprovalModal';
 import { useTranslation } from '../../i18n/LanguageContext';
 import { useServer } from '../../context/ServerContext';
 import { usePrivacy } from '../../context/PrivacyContext';
@@ -30,6 +32,7 @@ import {
   AIListMessages,
   AIListProviderConfigs,
   AIRejectTask,
+  AICancelStream,
   AIStreamMessageWithContext,
 } from '../../../wailsjs/go/main/App';
 import { EventsOn } from '../../../wailsjs/runtime/runtime';
@@ -121,6 +124,7 @@ const CopilotToolResult: React.FC<{
   const { maskText } = usePrivacy();
   const [isOpen, setIsOpen] = useState(false);
   const [approvalStatus, setApprovalStatus] = useState<'pending' | 'approved' | 'rejected'>('pending');
+  const [isApprovalModalOpen, setIsApprovalModalOpen] = useState(false);
 
   let parsedData: any = null;
   try {
@@ -142,7 +146,15 @@ const CopilotToolResult: React.FC<{
             {t('ai.message.approvalRequired', { title: parsedData.title || parsedData.description || t('ai.message.aiAction') })}
           </div>
           {approvalStatus === 'pending' ? (
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={() => setIsApprovalModalOpen(true)}
+                className="flex items-center gap-1 px-2.5 py-1 rounded-lg bg-amber-600/20 hover:bg-amber-600/30 border border-amber-500/40 text-amber-200 font-semibold text-[11px] transition cursor-pointer"
+              >
+                <ShieldAlert className="w-3 h-3" />
+                <span>{t('ai.approval.title')}</span>
+              </button>
               <button
                 type="button"
                 onClick={async () => {
@@ -179,6 +191,22 @@ const CopilotToolResult: React.FC<{
                 <X className="w-3 h-3" />
                 <span>{t('ai.message.reject')}</span>
               </button>
+              <ExecutionApprovalModal
+                isOpen={isApprovalModalOpen}
+                onClose={() => setIsApprovalModalOpen(false)}
+                taskID={parsedData.task_id || ''}
+                title={parsedData.title || parsedData.description || t('ai.message.aiAction')}
+                diff={parsedData.diff}
+                steps={Array.isArray(parsedData.steps) ? parsedData.steps : undefined}
+                onApproved={() => {
+                  setApprovalStatus('approved');
+                  onApprovalComplete?.();
+                }}
+                onRejected={() => {
+                  setApprovalStatus('rejected');
+                  onApprovalComplete?.();
+                }}
+              />
             </div>
           ) : (
             <div className={`text-[11px] font-semibold ${approvalStatus === 'approved' ? 'text-emerald-400' : 'text-rose-400'}`}>
@@ -780,18 +808,36 @@ export const GlobalAICopilot: React.FC<GlobalAICopilotProps> = ({
           }
           className="flex-1 resize-none rounded-xl bg-slate-900 border border-slate-800 px-3 py-2 text-xs text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-indigo-500 disabled:opacity-50"
         />
-        <Button
-          type="submit"
-          variant="primary"
-          size="md"
-          disabled={!isAIConfigured || isStreaming || !input.trim()}
-          loading={isStreaming}
-          className="px-4 self-stretch"
-          title={t('ai.copilot.sendMessage')}
-          aria-label={t('ai.copilot.sendMessage')}
-        >
-          <Send className="w-4 h-4" />
-        </Button>
+        {isStreaming ? (
+          <Button
+            type="button"
+            variant="danger"
+            size="md"
+            onClick={() => {
+              if (convId) {
+                AICancelStream(convId).catch(() => {});
+              }
+              setIsStreaming(false);
+            }}
+            className="px-4 self-stretch"
+            title={t('ai.stop')}
+            aria-label={t('ai.stop')}
+          >
+            <Square className="w-4 h-4 fill-current" />
+          </Button>
+        ) : (
+          <Button
+            type="submit"
+            variant="primary"
+            size="md"
+            disabled={!isAIConfigured || !input.trim()}
+            className="px-4 self-stretch"
+            title={t('ai.copilot.sendMessage')}
+            aria-label={t('ai.copilot.sendMessage')}
+          >
+            <Send className="w-4 h-4" />
+          </Button>
+        )}
       </form>
     </div>
   );

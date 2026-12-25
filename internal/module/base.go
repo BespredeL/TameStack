@@ -32,14 +32,36 @@ func (b *Base) GetSSHClient(ctx context.Context, serverID string) (*ssh.SSHClien
 	return GetSSHClient(ctx, b.Cfg, b.Database, b.Vault, b.Pool, serverID)
 }
 
-// GetSSHClient is the connector shared by all modules and the app facade.
-func GetSSHClient(ctx context.Context, cfg *config.AppConfig, database db.ServerStore, vault *crypto.Vault, pool *ssh.Pool, serverID string) (*ssh.SSHClient, *db.ServerRecord, error) {
+// resolveSSHOptions builds SSH ClientOptions including any ProxyJump chain with cycle detection.
+func resolveSSHOptions(ctx context.Context, cfg *config.AppConfig, database db.ServerStore, vault *crypto.Vault, serverID string, visited map[string]bool) (ssh.ClientOptions, *db.ServerRecord, error) {
+	if visited[serverID] {
+		return ssh.ClientOptions{}, nil, fmt.Errorf("обнаружен цикл в цепочке ProxyJump (сервер %s)", serverID)
+	}
+	visited[serverID] = true
+
 	record, err := database.GetServer(ctx, serverID)
 	if err != nil {
-		return nil, nil, fmt.Errorf("сервер %s не найден: %w", serverID, err)
+		return ssh.ClientOptions{}, nil, fmt.Errorf("сервер %s не найден: %w", serverID, err)
 	}
 
 	opts, err := ssh.OptionsForServer(vault, record, cfg.KnownHostsPath, 15*time.Second)
+	if err != nil {
+		return ssh.ClientOptions{}, nil, err
+	}
+
+	if record.JumpServerID != "" {
+		jumpOpts, _, err := resolveSSHOptions(ctx, cfg, database, vault, record.JumpServerID, visited)
+		if err != nil {
+			return ssh.ClientOptions{}, nil, fmt.Errorf("ошибка настройки jump-хоста %s: %w", record.JumpServerID, err)
+		}
+		opts.JumpOptions = &jumpOpts
+	}
+	return opts, record, nil
+}
+
+// GetSSHClient is the connector shared by all modules and the app facade.
+func GetSSHClient(ctx context.Context, cfg *config.AppConfig, database db.ServerStore, vault *crypto.Vault, pool *ssh.Pool, serverID string) (*ssh.SSHClient, *db.ServerRecord, error) {
+	opts, record, err := resolveSSHOptions(ctx, cfg, database, vault, serverID, make(map[string]bool))
 	if err != nil {
 		return nil, nil, err
 	}

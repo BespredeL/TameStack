@@ -129,7 +129,25 @@ func (a *App) ApplyHardeningFix(serverID string, fixType string) (*db.TaskRecord
 
 func (a *App) GetRealtimeSystemMetrics(serverID string) (*security.RealtimeSystemMetrics, error) {
 	return withLock(a, func() (*security.RealtimeSystemMetrics, error) {
-		return a.securityService.GetRealtimeSystemMetrics(a.ctx, serverID)
+		m, err := a.securityService.GetRealtimeSystemMetrics(a.ctx, serverID)
+		if err == nil && m != nil && a.database != nil {
+			_ = a.database.SaveServerMetricPoint(a.ctx, &db.ServerMetricPoint{
+				ServerID:    serverID,
+				CPUPercent:  m.CPUPercent,
+				RAMPercent:  m.MemoryUsedPercent,
+				DiskPercent: m.DiskUsedPercent,
+				Load1:       m.Load1,
+				Load5:       m.Load5,
+				Load15:      m.Load15,
+			})
+		}
+		return m, err
+	})
+}
+
+func (a *App) GetServerMetricsHistory(serverID string, hours int) ([]*db.ServerMetricPoint, error) {
+	return withLock(a, func() ([]*db.ServerMetricPoint, error) {
+		return a.database.ListServerMetricsHistory(a.ctx, serverID, hours)
 	})
 }
 

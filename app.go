@@ -296,6 +296,33 @@ func (a *App) startRuntime() {
 	a.bgWg.Add(1)
 	go a.startVaultAutoLockWatcher(bgCtx)
 
+	// Best-effort retention pruning of old terminal tasks, audit logs and metrics.
+	a.bgWg.Add(1)
+	go func() {
+		defer a.bgWg.Done()
+		defer recoverBackground("database retention pruner")
+		if a.database == nil {
+			return
+		}
+		days := 30
+		if raw, err := a.database.GetAIGlobalSetting(bgCtx, "retention_days"); err == nil && raw != "" {
+			if parsed, pErr := strconv.Atoi(raw); pErr == nil && parsed > 0 {
+				days = parsed
+			}
+		}
+		if res, err := a.database.PruneOldData(bgCtx, days); err == nil {
+			total := res.TasksDeleted + res.AIAuditsDeleted + res.ScanHistoryDeleted + res.MetricsDeleted
+			if total > 0 {
+				slog.Info("pruned expired historical records",
+					slog.Int("retention_days", days),
+					slog.Int64("tasks", res.TasksDeleted),
+					slog.Int64("ai_audits", res.AIAuditsDeleted),
+					slog.Int64("scan_history", res.ScanHistoryDeleted),
+					slog.Int64("metrics", res.MetricsDeleted))
+			}
+		}
+	}()
+
 	if a.dbSession != nil {
 		a.bgWg.Add(1)
 		go a.startContainerCheckpointWatcher(bgCtx)

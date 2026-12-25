@@ -18,9 +18,13 @@ func OptionsForServer(vault *crypto.Vault, record *db.ServerRecord, knownHosts s
 		return ClientOptions{}, fmt.Errorf("server record is missing")
 	}
 
-	secret, err := vault.Decrypt(record.EncryptedSecret)
-	if err != nil {
-		return ClientOptions{}, fmt.Errorf("failed to decrypt credentials: %w", err)
+	var secret string
+	var err error
+	if record.AuthType != "agent" {
+		secret, err = vault.Decrypt(record.EncryptedSecret)
+		if err != nil {
+			return ClientOptions{}, fmt.Errorf("failed to decrypt credentials: %w", err)
+		}
 	}
 
 	var passphrase string

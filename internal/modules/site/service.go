@@ -146,19 +146,17 @@ func (s *Service) PlanSiteCreation(ctx context.Context, in SiteInput) (*CreateSi
 	isApache := prefersApache(in.WebServer)
 	family := s.serverOSFamily(ctx, in.ServerID)
 
-	configFile := fmt.Sprintf("/etc/nginx/sites-available/%s.conf", in.Domain)
+	configFile := vhostConfigPath(family, in.Domain, isApache)
 	accessLogFile := fmt.Sprintf("/var/log/nginx/%s.access.log", in.Domain)
 	errorLogFile := fmt.Sprintf("/var/log/nginx/%s.error.log", in.Domain)
 	reloadService := "nginx"
 
 	if isApache {
 		if family == "rhel" {
-			configFile = fmt.Sprintf("/etc/httpd/conf.d/%s.conf", in.Domain)
 			accessLogFile = fmt.Sprintf("/var/log/httpd/%s.access.log", in.Domain)
 			errorLogFile = fmt.Sprintf("/var/log/httpd/%s.error.log", in.Domain)
 			reloadService = "httpd"
 		} else {
-			configFile = fmt.Sprintf("/etc/apache2/sites-available/%s.conf", in.Domain)
 			accessLogFile = fmt.Sprintf("/var/log/apache2/%s.access.log", in.Domain)
 			errorLogFile = fmt.Sprintf("/var/log/apache2/%s.error.log", in.Domain)
 			reloadService = "apache2"
@@ -454,6 +452,20 @@ func (s *Service) GetSiteLogs(ctx context.Context, siteID, logType string, lines
 	return strings.TrimSpace(string(out)), nil
 }
 
+// vhostConfigPath returns the distribution-appropriate vhost file path.
+func vhostConfigPath(family, domain string, isApache bool) string {
+	if isApache {
+		if family == "rhel" {
+			return fmt.Sprintf("/etc/httpd/conf.d/%s.conf", domain)
+		}
+		return fmt.Sprintf("/etc/apache2/sites-available/%s.conf", domain)
+	}
+	if family == "rhel" {
+		return fmt.Sprintf("/etc/nginx/conf.d/%s.conf", domain)
+	}
+	return fmt.Sprintf("/etc/nginx/sites-available/%s.conf", domain)
+}
+
 func (s *Service) serverOSFamily(ctx context.Context, serverID string) string {
 	diag, err := s.Database.GetDiagnostics(ctx, serverID)
 	if err == nil && diag != nil && diag.OSFamily != "" {
@@ -680,10 +692,7 @@ func (s *Service) handleCreateSiteTask(ctx context.Context, task *db.TaskRecord,
 	httpStatus := strings.TrimSpace(string(outHTTP))
 	logger.Info(fmt.Sprintf("Local HTTP probe response code: %s", httpStatus))
 
-	vhostPath := fmt.Sprintf("/etc/nginx/sites-available/%s.conf", in.Domain)
-	if isApache {
-		vhostPath = fmt.Sprintf("/etc/apache2/sites-available/%s.conf", in.Domain)
-	}
+	vhostPath := vhostConfigPath(s.serverOSFamily(ctx, in.ServerID), in.Domain, isApache)
 
 	// Persist in SQLite.
 	siteRecord := &db.SiteRecord{

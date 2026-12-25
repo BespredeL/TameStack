@@ -533,3 +533,31 @@ func (d *DB) ListAIToolAudits(ctx context.Context, convID string) ([]*AIToolAudi
 	}
 	return audits, rows.Err()
 }
+
+// ListRecentAIToolAudits returns the most recent tool audit rows across all conversations.
+func (d *DB) ListRecentAIToolAudits(ctx context.Context, limit int) ([]*AIToolAuditRecord, error) {
+	if limit <= 0 || limit > 500 {
+		limit = 100
+	}
+	rows, err := d.QueryContext(ctx, `
+		SELECT id, conversation_id, message_id, tool_name, arguments_json, risk_level, approved, executed_at, execution_duration_ms, success, error_message
+		FROM ai_tool_audit ORDER BY executed_at DESC LIMIT ?
+	`, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var audits []*AIToolAuditRecord
+	for rows.Next() {
+		a := &AIToolAuditRecord{}
+		var apprInt, succInt int
+		if err := rows.Scan(&a.ID, &a.ConversationID, &a.MessageID, &a.ToolName, &a.ArgumentsJSON, &a.RiskLevel, &apprInt, &a.ExecutedAt, &a.ExecutionDurationMs, &succInt, &a.ErrorMessage); err != nil {
+			return nil, err
+		}
+		a.Approved = apprInt == 1
+		a.Success = succInt == 1
+		audits = append(audits, a)
+	}
+	return audits, rows.Err()
+}
