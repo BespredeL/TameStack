@@ -95,7 +95,7 @@ export const CreateSiteModal: React.FC<CreateSiteModalProps> = ({
           setWebServer('nginx');
         }
       })
-      .catch((err) => console.log('Could not pre-inspect webservers:', err));
+      .catch(() => {});
   }, [serverID, isOpen]);
 
   // Load server diagnostics to restrict PHP versions by OS archive availability

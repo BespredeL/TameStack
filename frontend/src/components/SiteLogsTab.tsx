@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useMemo } from 'react';
 import { getErrorMessage } from '../utils/errors';
 
 import { RefreshCw, Copy, Check } from 'lucide-react';
@@ -25,6 +25,11 @@ export const SiteLogsTab: React.FC<SiteLogsTabProps> = ({ site }) => {
   const [isCopied, setIsCopied] = useState(false);
   const [logServer, setLogServer] = useState<'auto' | 'nginx' | 'apache'>(
     siteWebServer.includes('nginx') && siteWebServer.includes('apache') ? 'auto' : defaultEngine === 'apache' ? 'apache' : 'nginx'
+  );
+
+  const highlightedLogs = useMemo(
+    () => highlightCode(maskText(logsOutput), 'log'),
+    [logsOutput, maskText]
   );
 
   const loadLogs = async () => {
@@ -132,7 +137,7 @@ export const SiteLogsTab: React.FC<SiteLogsTabProps> = ({ site }) => {
           <pre className="prism-tamestack m-0 p-0 bg-transparent">
             <code
               className="language-log"
-              dangerouslySetInnerHTML={{ __html: highlightCode(maskText(logsOutput), 'log') }}
+              dangerouslySetInnerHTML={{ __html: highlightedLogs }}
             />
           </pre>
         </div>

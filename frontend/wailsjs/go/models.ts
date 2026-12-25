@@ -343,6 +343,10 @@ export namespace backup {
 	    sample_entries: string[];
 	    has_system_paths: boolean;
 	    dangerous_paths: string[];
+	    unsafe_entries: boolean;
+	    unsafe_entry_details?: string[];
+	    unsafe_paths: boolean;
+	    unsafe_path_details?: string[];
 	    suggested_root: string;
 	    contains_db_dump: boolean;
 	    db_dump_name?: string;
@@ -364,6 +368,10 @@ export namespace backup {
 	        this.sample_entries = source["sample_entries"];
 	        this.has_system_paths = source["has_system_paths"];
 	        this.dangerous_paths = source["dangerous_paths"];
+	        this.unsafe_entries = source["unsafe_entries"];
+	        this.unsafe_entry_details = source["unsafe_entry_details"];
+	        this.unsafe_paths = source["unsafe_paths"];
+	        this.unsafe_path_details = source["unsafe_path_details"];
 	        this.suggested_root = source["suggested_root"];
 	        this.contains_db_dump = source["contains_db_dump"];
 	        this.db_dump_name = source["db_dump_name"];
@@ -460,6 +468,7 @@ export namespace backup {
 	    file_path: string;
 	    target_type: string;
 	    target_name: string;
+	    database_name?: string;
 	    target_directory?: string;
 	    allow_system_paths: boolean;
 	    dry_run: boolean;
@@ -475,6 +484,7 @@ export namespace backup {
 	        this.file_path = source["file_path"];
 	        this.target_type = source["target_type"];
 	        this.target_name = source["target_name"];
+	        this.database_name = source["database_name"];
 	        this.target_directory = source["target_directory"];
 	        this.allow_system_paths = source["allow_system_paths"];
 	        this.dry_run = source["dry_run"];
