@@ -29,6 +29,14 @@ export function useServerData<T>(
   const [data, setData] = useState<T>(options.initial);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const pageLoadingActive = useRef(false);
+
+  const clearPageLoading = () => {
+    if (pageLoadingActive.current) {
+      pageLoadingActive.current = false;
+      setPageLoading(false);
+    }
+  };
 
   const ref = useRef({ fetcher, options, req });
   ref.current = { fetcher, options, req };
@@ -36,12 +44,20 @@ export function useServerData<T>(
   const reload = useCallback(async () => {
     const { fetcher: fn, options: opts, req: guard } = ref.current;
     const serverId = selectedServerId;
-    if (!serverId || opts.enabled === false) return;
+    if (!serverId || opts.enabled === false) {
+      guard.invalidate();
+      setLoading(false);
+      clearPageLoading();
+      return;
+    }
     const gen = guard.next();
     if ('reset' in opts) setData(opts.reset as T);
     if (opts.clearError !== false && !opts.onError) setError(null);
     setLoading(true);
-    if (opts.loadingMessage) setPageLoading(true, opts.loadingMessage);
+    if (opts.loadingMessage) {
+      pageLoadingActive.current = true;
+      setPageLoading(true, opts.loadingMessage);
+    }
     opts.onStart?.();
     try {
       const res = await fn(serverId);
@@ -56,14 +72,19 @@ export function useServerData<T>(
     } finally {
       if (guard.isCurrent(gen)) {
         setLoading(false);
-        if (opts.loadingMessage) setPageLoading(false);
+        clearPageLoading();
       }
     }
   }, [selectedServerId, setPageLoading]);
 
   useEffect(() => {
-    reload();
-  }, [reload, ...deps]);
+    void reload();
+    return () => {
+      // Invalidate pending requests on dependency changes and unmount.
+      req.invalidate();
+      clearPageLoading();
+    };
+  }, [reload, req, ...deps]);
 
   return { data, loading, error, reload, setData, setError };
 }

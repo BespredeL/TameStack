@@ -1,9 +1,11 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { ServerRecord, DiagnosticsRecord, TaskRecord, DashboardStats, TaskProgressPayload } from '../types';
 import { ListServers, GetDiagnostics, GetDashboardStats, ListTasks } from '../../wailsjs/go/main/App';
 import { EventsOn, EventsOff } from '../../wailsjs/runtime/runtime';
+import { createRequestGeneration } from '../utils/requestGeneration';
 
 export const useAppData = () => {
+  const requestGeneration = useRef(createRequestGeneration());
   const [servers, setServers] = useState<ServerRecord[]>([]);
   const [diagnosticsMap, setDiagnosticsMap] = useState<Record<string, DiagnosticsRecord>>({});
   const [stats, setStats] = useState<DashboardStats | null>(null);
@@ -13,48 +15,61 @@ export const useAppData = () => {
   const [serversError, setServersError] = useState<string | null>(null);
 
   const fetchData = async () => {
+    const generation = requestGeneration.current.next();
+    const isCurrent = () => requestGeneration.current.isCurrent(generation);
+
     setIsRefreshing(true);
     setServersError(null);
     try {
       const fetchedServers = await ListServers();
+      if (!isCurrent()) return;
+
       const sList = (fetchedServers || []) as ServerRecord[];
       setServers(sList);
       setServersStatus('ready');
 
       try {
         const fetchedStats = await GetDashboardStats();
+        if (!isCurrent()) return;
         setStats(fetchedStats as DashboardStats);
       } catch (err) {
-        console.error('Failed to fetch dashboard stats:', err);
+        if (isCurrent()) console.error('Failed to fetch dashboard stats:', err);
       }
+      if (!isCurrent()) return;
+
       try {
         const fetchedTasks = await ListTasks(50);
+        if (!isCurrent()) return;
         setTasks((fetchedTasks || []) as TaskRecord[]);
       } catch (err) {
-        console.error('Failed to fetch tasks:', err);
+        if (isCurrent()) console.error('Failed to fetch tasks:', err);
       }
+      if (!isCurrent()) return;
 
-      // Fetch diagnostics for each server
+      // Fetch diagnostics for each server. A newer refresh invalidates this result set.
       const diagMap: Record<string, DiagnosticsRecord> = {};
       await Promise.all(
-        sList.map(async (s) => {
+        sList.map(async (server) => {
           try {
-            const diag = await GetDiagnostics(s.id);
-            if (diag && diag.server_id) {
-              diagMap[s.id] = diag as DiagnosticsRecord;
+            const diag = await GetDiagnostics(server.id);
+            if (isCurrent() && diag && diag.server_id) {
+              diagMap[server.id] = diag as DiagnosticsRecord;
             }
-          } catch (e) {
-            // No diagnostics yet
+          } catch {
+            // Diagnostics may not exist yet or the server may be unavailable.
           }
         })
       );
-      setDiagnosticsMap(diagMap);
+      if (isCurrent()) setDiagnosticsMap(diagMap);
     } catch (err) {
-      console.error('Failed to fetch data:', err);
-      setServersStatus('error');
-      setServersError(err instanceof Error ? err.message : String(err));
+      if (isCurrent()) {
+        console.error('Failed to fetch data:', err);
+        setServersStatus('error');
+        setServersError(err instanceof Error ? err.message : String(err));
+      }
     } finally {
-      setIsRefreshing(false);
+      // Only the latest request owns the shared loading indicator.
+      if (isCurrent()) setIsRefreshing(false);
     }
   };
 
@@ -98,6 +113,8 @@ export const useAppData = () => {
     });
 
     return () => {
+      // Invalidate in-flight Wails calls so they cannot update state after unmount.
+      requestGeneration.current.invalidate();
       if (typeof unCreated === 'function') unCreated();
       else EventsOff('task:created');
 

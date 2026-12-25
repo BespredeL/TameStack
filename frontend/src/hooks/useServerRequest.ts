@@ -1,14 +1,7 @@
 import { useRef } from 'react';
+import { createRequestGeneration } from '../utils/requestGeneration';
 
 export function useServerRequest() {
-  const generation = useRef(0);
-  return {
-    next() {
-      generation.current += 1;
-      return generation.current;
-    },
-    isCurrent(ticket: number) {
-      return ticket === generation.current;
-    },
-  };
+  const generation = useRef(createRequestGeneration());
+  return generation.current;
 }
