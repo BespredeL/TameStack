@@ -6,6 +6,7 @@ import (
 	"strconv"
 	"strings"
 
+	"tamestack/internal/config"
 	"tamestack/internal/crypto"
 	"tamestack/internal/db"
 	"tamestack/internal/modules/security"
@@ -24,6 +25,7 @@ func NewSecurityAuditWorkflow(
 	vault *crypto.Vault,
 	pool *ssh.Pool,
 	knownHosts string,
+	cfg *config.AppConfig,
 ) *SecurityAuditWorkflow {
 	return &SecurityAuditWorkflow{workflowBase{
 		database:   database,
@@ -31,6 +33,7 @@ func NewSecurityAuditWorkflow(
 		vault:      vault,
 		pool:       pool,
 		knownHosts: knownHosts,
+		cfg:        cfg,
 	}}
 }
 

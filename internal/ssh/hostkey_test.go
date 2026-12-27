@@ -48,4 +48,31 @@ func TestHostKeyStorageAndVerification(t *testing.T) {
 	if !strings.HasPrefix(fp, "SHA256:") {
 		t.Fatalf("unexpected fingerprint format: %s", fp)
 	}
+
+	otherPub, _, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatalf("failed to generate replacement key: %v", err)
+	}
+	otherSSH, err := ssh.NewPublicKey(otherPub)
+	if err != nil {
+		t.Fatalf("failed to create replacement public key: %v", err)
+	}
+	replacement := knownhosts.Line([]string{addr}, otherSSH)
+	if err := TrustAndSaveHostKey(knownHostsPath, replacement); err != nil {
+		t.Fatalf("failed to replace host key: %v", err)
+	}
+	updated, err := os.ReadFile(knownHostsPath)
+	if err != nil {
+		t.Fatalf("failed to reread known_hosts: %v", err)
+	}
+	text := string(updated)
+	if strings.Contains(text, strings.TrimSpace(rawEntry)) {
+		t.Fatalf("previous host key was left in known_hosts: %s", text)
+	}
+	if !strings.Contains(text, strings.TrimSpace(replacement)) {
+		t.Fatalf("replacement host key missing: %s", text)
+	}
+	if strings.Count(text, "192.168.1.50") != 1 {
+		t.Fatalf("expected a single entry for the host, got: %s", text)
+	}
 }

@@ -762,7 +762,7 @@ func (s *Service) handleDBUserCreateTask(ctx context.Context, task *db.TaskRecor
 	if req.Engine == EngineMySQL || req.Engine == EngineMariaDB {
 		mysqlCmd, defaultsFile := s.detectMySQLClientCmd(ctx, client, s.getServerSecret(record))
 		defer cleanupMySQLDefaultsFile(ctx, client, defaultsFile)
-		escapedPass := strings.ReplaceAll(req.Password, "'", "''")
+		escapedPass := ssh.EscapeMySQLString(req.Password)
 		createSql := fmt.Sprintf("CREATE USER IF NOT EXISTS '%s'@'%s' IDENTIFIED BY '%s';\nFLUSH PRIVILEGES;\n", req.Username, req.Host, escapedPass)
 		for _, dbName := range req.Databases {
 			createSql += fmt.Sprintf("GRANT ALL PRIVILEGES ON `%s`.* TO '%s'@'%s';\n", dbName, req.Username, req.Host)

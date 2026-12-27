@@ -171,7 +171,7 @@ func (s *Service) handleFirewallInstallTask(ctx context.Context, task *db.TaskRe
 		logger.SetStep(fmt.Sprintf("Открытие портов SSH (%d/tcp), HTTP (80/tcp), HTTPS (443/tcp)", sshPort), 70)
 		allowCmd := fmt.Sprintf("ufw allow %d/tcp comment 'TameStack SSH' && ufw allow 80/tcp comment 'HTTP Web' && ufw allow 443/tcp comment 'HTTPS Web'", sshPort)
 		if allowOut, err := s.execCmd(ctx, client, allowCmd); err != nil {
-			logger.Warn(fmt.Sprintf("Не удалось открыть порты доступа: %v: %s", err, allowOut))
+			return "", fmt.Errorf("не удалось открыть порт SSH перед включением ufw: %w: %s", err, allowOut)
 		}
 
 		logger.SetStep("Включение UFW", 85)
@@ -195,7 +195,8 @@ func (s *Service) handleFirewallInstallTask(ctx context.Context, task *db.TaskRe
 		logger.SetStep(fmt.Sprintf("Открытие портов SSH (%d/tcp), HTTP, HTTPS", sshPort), 85)
 		allowCmd := fmt.Sprintf("firewall-cmd --permanent --add-port=%d/tcp && firewall-cmd --permanent --add-service=http && firewall-cmd --permanent --add-service=https && firewall-cmd --reload", sshPort)
 		if allowOut, err := s.execCmd(ctx, client, allowCmd); err != nil {
-			logger.Warn(fmt.Sprintf("Не удалось открыть порты доступа: %v: %s", err, allowOut))
+			_, _ = s.execCmd(ctx, client, "systemctl stop firewalld && systemctl disable firewalld")
+			return "", fmt.Errorf("не удалось открыть порт SSH, firewalld остановлен: %w: %s", err, allowOut)
 		}
 		stateOut, _ := s.execCmd(ctx, client, "firewall-cmd --state")
 		if strings.TrimSpace(stateOut) != "running" {

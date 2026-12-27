@@ -56,27 +56,48 @@ func InspectHostKey(knownHostsPath, host string, port int, timeout time.Duration
 
 	dialAddr := net.JoinHostPort(host, fmt.Sprintf("%d", port))
 	normAddr := NormalizeAddr(host, port)
-	var capturedKey ssh.PublicKey
-
-	// Temporary callback to capture the public key.
-	probeCallback := func(hostname string, remote net.Addr, key ssh.PublicKey) error {
-		capturedKey = key
-		// Return an error to stop connection after key exchange.
-		return errProbeCaptured
-	}
-
-	config := &ssh.ClientConfig{
-		User:            "probe",
-		Auth:            []ssh.AuthMethod{},
-		HostKeyCallback: probeCallback,
-		Timeout:         timeout,
-	}
 
 	conn, err := net.DialTimeout("tcp", dialAddr, timeout)
 	if err != nil {
 		return nil, fmt.Errorf("failed to reach SSH port on %s: %w", dialAddr, err)
 	}
 	defer conn.Close()
+
+	return inspectHostKeyConn(knownHostsPath, dialAddr, normAddr, timeout, conn)
+}
+
+// InspectHostKeyViaJump probes the target host key through an already connected bastion.
+func InspectHostKeyViaJump(knownHostsPath, host string, port int, timeout time.Duration, jump *SSHClient) (*HostKeyInspection, error) {
+	if jump == nil {
+		return nil, errors.New("jump host is not connected")
+	}
+	if timeout <= 0 {
+		timeout = 10 * time.Second
+	}
+	if port <= 0 {
+		port = 22
+	}
+	dialAddr := net.JoinHostPort(host, fmt.Sprintf("%d", port))
+	conn, err := jump.DialTCP(dialAddr, timeout)
+	if err != nil {
+		return nil, fmt.Errorf("failed to reach SSH port on %s through jump host: %w", dialAddr, err)
+	}
+	defer conn.Close()
+	return inspectHostKeyConn(knownHostsPath, dialAddr, NormalizeAddr(host, port), timeout, conn)
+}
+
+func inspectHostKeyConn(knownHostsPath, dialAddr, normAddr string, timeout time.Duration, conn net.Conn) (*HostKeyInspection, error) {
+	var capturedKey ssh.PublicKey
+	probeCallback := func(hostname string, remote net.Addr, key ssh.PublicKey) error {
+		capturedKey = key
+		return errProbeCaptured
+	}
+	config := &ssh.ClientConfig{
+		User:            "probe",
+		Auth:            []ssh.AuthMethod{},
+		HostKeyCallback: probeCallback,
+		Timeout:         timeout,
+	}
 
 	sshConn, chans, reqs, err := ssh.NewClientConn(conn, dialAddr, config)
 	if err == nil {
@@ -166,7 +187,8 @@ func ValidateHostKeyLine(rawEntry string) error {
 	return nil
 }
 
-// TrustAndSaveHostKey safely appends the verified host key entry into known_hosts.
+// TrustAndSaveHostKey stores the verified host key, replacing any previous lines for the same host.
+// OpenSSH trusts a host when any stored key matches, so an old key must not remain beside the new one.
 func TrustAndSaveHostKey(knownHostsPath, rawEntry string) error {
 	knownHostsLock.Lock()
 	defer knownHostsLock.Unlock()
@@ -175,18 +197,53 @@ func TrustAndSaveHostKey(knownHostsPath, rawEntry string) error {
 		return err
 	}
 	rawEntry = strings.TrimSpace(rawEntry)
+	hostField := strings.Fields(rawEntry)[0]
 
-	f, err := os.OpenFile(knownHostsPath, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0600)
-	if err != nil {
-		return fmt.Errorf("failed to open known_hosts: %w", err)
-	}
-	defer f.Close()
-
-	if _, err := f.WriteString(rawEntry + "\n"); err != nil {
-		return fmt.Errorf("failed to write to known_hosts: %w", err)
+	existing, err := os.ReadFile(knownHostsPath)
+	if err != nil && !os.IsNotExist(err) {
+		return fmt.Errorf("failed to read known_hosts: %w", err)
 	}
 
+	var kept []string
+	if len(existing) > 0 {
+		for _, line := range strings.Split(string(existing), "\n") {
+			trimmed := strings.TrimSpace(line)
+			if trimmed == "" || strings.HasPrefix(trimmed, "#") {
+				if trimmed != "" {
+					kept = append(kept, trimmed)
+				}
+				continue
+			}
+			fields := strings.Fields(trimmed)
+			if len(fields) == 0 || hostFieldMatches(fields[0], hostField) {
+				continue
+			}
+			kept = append(kept, trimmed)
+		}
+	}
+	kept = append(kept, rawEntry)
+
+	tmpPath := knownHostsPath + ".tmp"
+	if err := os.WriteFile(tmpPath, []byte(strings.Join(kept, "\n")+"\n"), 0600); err != nil {
+		return fmt.Errorf("failed to write known_hosts: %w", err)
+	}
+	if err := os.Rename(tmpPath, knownHostsPath); err != nil {
+		_ = os.Remove(tmpPath)
+		return fmt.Errorf("failed to replace known_hosts: %w", err)
+	}
 	return nil
+}
+
+func hostFieldMatches(stored, hostField string) bool {
+	if stored == hostField {
+		return true
+	}
+	for _, part := range strings.Split(stored, ",") {
+		if part == hostField {
+			return true
+		}
+	}
+	return false
 }
 
 // FingerprintFromRaw converts raw public key to SHA256 fingerprint string.

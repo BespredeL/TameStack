@@ -229,7 +229,7 @@ for root, dirs, files in os.walk(base, topdown=True):
 " "$TARGET" "$EX_JSON"
 else
   cd "$TARGET" || exit 1
-  find . -xdev \( -path './vendor*' -prune -o -path './node_modules*' -prune -o -path './.git*' -prune -o -path './cache*' -prune \) -o -type f -size -15M -exec sha256sum {} + 2>/dev/null | while read -r h f; do
+  find . -xdev \( -name vendor -o -name node_modules -o -name .git -o -name cache \) -prune -o -type f -size -15M -exec sha256sum {} + 2>/dev/null | while read -r h f; do
     rel=${f#./}
     sz=$(stat -c %%s "$f" 2>/dev/null || echo 0)
     mt=$(stat -c %%Y "$f" 2>/dev/null || echo 0)
@@ -425,7 +425,7 @@ for root, dirs, files in os.walk(base, topdown=True):
 " "$TARGET" "$EX_JSON"
 else
   cd "$TARGET" || exit 1
-  find . -xdev \( -path './vendor*' -prune -o -path './node_modules*' -prune -o -path './.git*' -prune -o -path './cache*' -prune \) -o -type f -size -15M -exec sha256sum {} + 2>/dev/null | while read -r h f; do
+  find . -xdev \( -name vendor -o -name node_modules -o -name .git -o -name cache \) -prune -o -type f -size -15M -exec sha256sum {} + 2>/dev/null | while read -r h f; do
     rel=${f#./}
     sz=$(stat -c %%s "$f" 2>/dev/null || echo 0)
     perm=$(stat -c %%a "$f" 2>/dev/null || echo 0644)
@@ -549,7 +549,7 @@ fi
 					escapedPaths[idx] = ssh.ShellEscape(p)
 				}
 				grepCmd := fmt.Sprintf(
-					"grep -i -E -n -H -m 2 %s %s 2>/dev/null",
+					"grep -i -E -n -H -m 2 -- %s %s 2>/dev/null",
 					ssh.ShellEscape(webshellRegexPattern),
 					strings.Join(escapedPaths, " "),
 				)
@@ -557,11 +557,9 @@ fi
 				if grepOut != "" {
 					gScanner := newLineScanner(grepOut)
 					for gScanner.Scan() {
-						parts := strings.SplitN(gScanner.Text(), ":", 3)
-						if len(parts) >= 3 {
-							matchedPath := parts[0]
-							lineNum := parts[1]
-							snippet := strings.TrimSpace(parts[2])
+						matchedPath, lineNum, snippet, ok := parseGrepHit(gScanner.Text())
+						if ok {
+							snippet = strings.TrimSpace(snippet)
 							if len(snippet) > 160 {
 								snippet = snippet[:160] + "..."
 							}
@@ -578,7 +576,7 @@ fi
 
 				for _, cs := range activeCustomSignatures {
 					csGrepCmd := fmt.Sprintf(
-						"grep -i -E -n -H -m 2 %s %s 2>/dev/null",
+						"grep -i -E -n -H -m 2 -- %s %s 2>/dev/null",
 						ssh.ShellEscape(cs.Pattern),
 						strings.Join(escapedPaths, " "),
 					)
@@ -586,11 +584,9 @@ fi
 					if csOut != "" {
 						csScanner := newLineScanner(csOut)
 						for csScanner.Scan() {
-							parts := strings.SplitN(csScanner.Text(), ":", 3)
-							if len(parts) >= 3 {
-								matchedPath := parts[0]
-								lineNum := parts[1]
-								snippet := strings.TrimSpace(parts[2])
+							matchedPath, lineNum, snippet, ok := parseGrepHit(csScanner.Text())
+							if ok {
+								snippet = strings.TrimSpace(snippet)
 								if len(snippet) > 160 {
 									snippet = snippet[:160] + "..."
 								}

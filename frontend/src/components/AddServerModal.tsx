@@ -110,7 +110,7 @@ export const AddServerModal: React.FC<AddServerModalProps> = ({
     setInspection(null);
 
     try {
-      const res = await InspectHostKey(host, port);
+      const res = await InspectHostKey(host, port, jumpServerId);
       setInspection(res as HostKeyInspection);
       if (res.status === 'known') {
         setIsKeyTrusted(true);

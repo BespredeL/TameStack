@@ -59,6 +59,11 @@ const TopProgressBar: React.FC<{ isRefreshing: boolean; runningTasksCount: numbe
 export const App: React.FC = () => {
   const { t } = useTranslation();
   const [currentTab, setCurrentTab] = useState<NavigationTab>('dashboard');
+  const [terminalMounted, setTerminalMounted] = useState(false);
+
+  useEffect(() => {
+    if (currentTab === 'terminal') setTerminalMounted(true);
+  }, [currentTab]);
 
   const {
     servers,
@@ -330,13 +335,7 @@ export const App: React.FC = () => {
           />
         );
       case 'terminal':
-        return (
-          <TerminalView
-            servers={servers}
-            onOpenAddServer={handleOpenAddServer}
-            onNavigateToAI={handleNavigateToAI}
-          />
-        );
+        return null;
       case 'ai':
         return (
           <AIView
@@ -462,7 +461,7 @@ export const App: React.FC = () => {
                 : 'overflow-y-auto'
             }`}
           >
-            <ErrorBoundary key={currentTab} onReset={fetchData}>
+            <ErrorBoundary onReset={fetchData}>
               {serversStatus === 'loading' ? (
                 <div className="px-4 py-6 sm:px-8 text-sm text-slate-400">{t('servers.loadingList')}</div>
               ) : serversStatus === 'error' ? (
@@ -477,7 +476,16 @@ export const App: React.FC = () => {
                 </div>
               ) : (
                 <Suspense fallback={<div className="px-4 py-6 sm:px-8 text-sm text-slate-400">{t('common.loading')}</div>}>
-                  {renderActiveView()}
+                  {currentTab !== 'terminal' && renderActiveView()}
+                  {terminalMounted && (
+                    <div className={currentTab === 'terminal' ? 'flex flex-col flex-1 min-h-0 h-full' : 'hidden'}>
+                      <TerminalView
+                        servers={servers}
+                        onOpenAddServer={handleOpenAddServer}
+                        onNavigateToAI={handleNavigateToAI}
+                      />
+                    </div>
+                  )}
                 </Suspense>
               )}
             </ErrorBoundary>

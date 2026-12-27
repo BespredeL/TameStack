@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   Mail,
   Plus,
@@ -41,6 +41,8 @@ export const MailView: React.FC<MailViewProps> = ({
   onOpenAddServer,
 }) => {
   const { selectedServerId, setSelectedServerId } = useServer();
+  const serverRef = useRef(selectedServerId);
+  serverRef.current = selectedServerId;
   const { t } = useTranslation();
   const confirm = useConfirm();
 
@@ -64,15 +66,18 @@ export const MailView: React.FC<MailViewProps> = ({
 
   const loadStatus = async () => {
     if (!selectedServerId) return;
+    const serverID = selectedServerId;
     setLoading(true);
     setError(null);
     try {
-      const res = await GetMailStatus(selectedServerId);
+      const res = await GetMailStatus(serverID);
+      if (serverID !== serverRef.current) return;
       setStatus(res);
     } catch (err: unknown) {
+      if (serverID !== serverRef.current) return;
       setError(getErrorMessage(err));
     } finally {
-      setLoading(false);
+      if (serverID === serverRef.current) setLoading(false);
     }
   };
 

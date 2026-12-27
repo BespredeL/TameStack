@@ -27,6 +27,9 @@ func UpdateDocumentRootInConfig(vhostContent string, newDocRoot string, isApache
 	if newDocRoot == "" {
 		return "", fmt.Errorf("document root cannot be empty")
 	}
+	if err := ssh.ValidateConfigPath(newDocRoot); err != nil {
+		return "", err
+	}
 
 	applyApache := func() (string, bool) {
 		docMatch := apacheDocRootRegex.FindString(vhostContent)
@@ -176,6 +179,9 @@ func (s *Service) UpdateSiteSettings(ctx context.Context, siteID string, documen
 	documentRoot = strings.TrimSpace(documentRoot)
 	if documentRoot == "" {
 		return fmt.Errorf("document root cannot be empty")
+	}
+	if err := ssh.ValidateConfigPath(documentRoot); err != nil {
+		return err
 	}
 
 	client, _, err := s.GetSSHClient(ctx, siteRecord.ServerID)

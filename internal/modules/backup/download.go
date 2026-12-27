@@ -21,41 +21,52 @@ import (
 // DownloadProgressReporter receives progress updates during SFTP download.
 type DownloadProgressReporter func(transferred, total int64)
 
-// DownloadArchiveFromRemote streams an archive from the remote server via SFTP to a local file.
-func DownloadArchiveFromRemote(ctx context.Context, client *ssh.SSHClient, remotePath, localDestPath string, progress DownloadProgressReporter) (string, error) {
+// stagePrivateBackupCopy copies a root-owned archive into a directory the SSH user can read over SFTP.
+func stagePrivateBackupCopy(ctx context.Context, client *ssh.SSHClient, remotePath string) (stageFile string, cleanup func(), err error) {
 	if err := ssh.ValidateRemotePath(remotePath, false); err != nil {
-		return "", err
+		return "", nil, err
 	}
 	escapedRemote := ssh.ShellEscape(remotePath)
 
-	// Never make a database/configuration backup world-readable just to let
-	// SFTP download it. Copy it into a private directory owned by the SSH user.
 	stageOut, stageStderr, stageCode, stageErr := client.NewCommand("umask 077; mktemp -d \"$HOME/.tamestack-download.XXXXXX\"").Exec(ctx)
 	if stageErr != nil || stageCode != 0 {
-		return "", fmt.Errorf("failed to create private download staging directory: %s %v", strings.TrimSpace(string(stageStderr)), stageErr)
+		return "", nil, fmt.Errorf("failed to create private download staging directory: %s %v", strings.TrimSpace(string(stageStderr)), stageErr)
 	}
 	stageDir := strings.TrimSpace(string(stageOut))
 	if err := ssh.ValidateRemotePath(stageDir, true); err != nil {
-		return "", fmt.Errorf("invalid private download staging path: %w", err)
+		return "", nil, fmt.Errorf("invalid private download staging path: %w", err)
 	}
 	if !strings.HasPrefix(path.Base(stageDir), ".tamestack-download.") {
-		return "", fmt.Errorf("unexpected private staging directory name")
+		return "", nil, fmt.Errorf("unexpected private staging directory name")
 	}
-	stageFile := path.Join(stageDir, path.Base(remotePath))
+	stageFile = path.Join(stageDir, path.Base(remotePath))
 	escapedStageDir := ssh.ShellEscape(stageDir)
 	escapedStageFile := ssh.ShellEscape(stageFile)
-	cleanupStage := func() {
+	cleanup = func() {
 		cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 		defer cancel()
 		_, _, _, _ = client.NewCommand("rm -rf -- "+escapedStageDir).WithSudo().Exec(cleanupCtx)
 	}
-	defer cleanupStage()
 
 	stageCmd := fmt.Sprintf("set -eu; cp -- %s %s; chown -- \"$(stat -c '%%u:%%g' %s)\" %s; chmod 600 %s",
 		escapedRemote, escapedStageFile, escapedStageDir, escapedStageFile, escapedStageFile)
 	if _, stageErrOut, stageExit, stageExecErr := client.NewCommand(stageCmd).WithSudo().Exec(ctx); stageExecErr != nil || stageExit != 0 {
-		return "", fmt.Errorf("failed to stage private backup copy: %s %v", strings.TrimSpace(string(stageErrOut)), stageExecErr)
+		cleanup()
+		return "", nil, fmt.Errorf("failed to stage private backup copy: %s %v", strings.TrimSpace(string(stageErrOut)), stageExecErr)
 	}
+	return stageFile, cleanup, nil
+}
+
+// DownloadArchiveFromRemote streams an archive from the remote server via SFTP to a local file.
+func DownloadArchiveFromRemote(ctx context.Context, client *ssh.SSHClient, remotePath, localDestPath string, progress DownloadProgressReporter) (string, error) {
+	// Never make a database/configuration backup world-readable just to let
+	// SFTP download it. Copy it into a private directory owned by the SSH user.
+	stageFile, cleanupStage, err := stagePrivateBackupCopy(ctx, client, remotePath)
+	if err != nil {
+		return "", err
+	}
+	defer cleanupStage()
+	escapedStageFile := ssh.ShellEscape(stageFile)
 
 	sizeCmd := fmt.Sprintf("stat -c %%s %s 2>/dev/null", escapedStageFile)
 	outSize, _, _, err := client.NewCommand(sizeCmd).WithSudo().Exec(ctx)

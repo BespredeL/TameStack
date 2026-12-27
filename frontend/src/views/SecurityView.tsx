@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import {
   Shield,
   ShieldCheck,
@@ -167,6 +167,8 @@ export const SecurityView: React.FC<SecurityViewProps> = ({
   const { t } = useTranslation();
   const confirm = useConfirm();
   const { selectedServerId, setSelectedServerId, setPageLoading } = useServer();
+  const serverRef = useRef(selectedServerId);
+  serverRef.current = selectedServerId;
   const [activeTab, setActiveTab] = useState<'firewall' | 'fail2ban' | 'audit' | 'filescan'>('firewall');
 
   // Firewall state
@@ -232,31 +234,41 @@ export const SecurityView: React.FC<SecurityViewProps> = ({
 
   const loadFirewall = async () => {
     if (!selectedServerId) return;
+    const serverID = selectedServerId;
     try {
       setIsFirewallLoading(true);
       setPageLoading(true, t('security.readingFirewall'));
-      const res = await GetFirewallStatus(selectedServerId);
+      const res = await GetFirewallStatus(serverID);
+      if (serverID !== serverRef.current) return;
       setFirewallStatus(res);
     } catch (err: unknown) {
+      if (serverID !== serverRef.current) return;
       setError(t('security.errorLoadingFirewall', { error: err?.toString() || '' }));
     } finally {
-      setIsFirewallLoading(false);
-      setPageLoading(false);
+      if (serverID === serverRef.current) {
+        setIsFirewallLoading(false);
+        setPageLoading(false);
+      }
     }
   };
 
   const loadFail2ban = async () => {
     if (!selectedServerId) return;
+    const serverID = selectedServerId;
     try {
       setIsFail2banLoading(true);
       setPageLoading(true, t('security.pollingFail2ban'));
-      const res = await GetFail2banStatus(selectedServerId);
+      const res = await GetFail2banStatus(serverID);
+      if (serverID !== serverRef.current) return;
       setFail2banStatus(res);
     } catch (err: unknown) {
+      if (serverID !== serverRef.current) return;
       setError(t('security.errorLoadingFail2ban', { error: err?.toString() || '' }));
     } finally {
-      setIsFail2banLoading(false);
-      setPageLoading(false);
+      if (serverID === serverRef.current) {
+        setIsFail2banLoading(false);
+        setPageLoading(false);
+      }
     }
   };
 

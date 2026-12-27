@@ -237,8 +237,11 @@ func (s *Service) GetAuthorizedKeys(ctx context.Context, serverID string, userna
 		return nil, i18n.Err("users.userNotFound", i18n.Args{"username": username})
 	}
 
+	if err := ssh.ValidateRemotePath(homeDir, true); err != nil {
+		return nil, fmt.Errorf("invalid home directory for %s: %w", username, err)
+	}
 	keyPath := path.Join(homeDir, ".ssh", "authorized_keys")
-	out, err := s.execCmd(ctx, client, fmt.Sprintf("cat %s 2>/dev/null || true", keyPath), true)
+	out, err := s.execCmd(ctx, client, fmt.Sprintf("cat %s 2>/dev/null || true", ssh.ShellEscape(keyPath)), true)
 	if err != nil {
 		return nil, err
 	}

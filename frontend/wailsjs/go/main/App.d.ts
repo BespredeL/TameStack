@@ -352,7 +352,7 @@ export function InspectBackupArchive(arg1:string,arg2:string):Promise<backup.Arc
 
 export function InspectDatabases(arg1:string):Promise<Array<database.DatabaseInstanceInfo>>;
 
-export function InspectHostKey(arg1:string,arg2:number):Promise<ssh.HostKeyInspection>;
+export function InspectHostKey(arg1:string,arg2:number,arg3:string):Promise<ssh.HostKeyInspection>;
 
 export function InspectPHPVersions(arg1:string):Promise<Array<php.PHPVersionInfo>>;
 

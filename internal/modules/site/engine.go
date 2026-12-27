@@ -79,6 +79,36 @@ func prepareTemplateData(in SiteInput) TemplateData {
 	}
 }
 
+func validateTemplateData(data TemplateData) error {
+	if data.SiteType != "reverse_proxy" {
+		if err := ssh.ValidateConfigPath(data.DocumentRoot); err != nil {
+			return err
+		}
+	}
+	for _, name := range strings.Fields(data.ServerNames) {
+		if !domainRegex.MatchString(name) {
+			return fmt.Errorf("invalid server name: %s", name)
+		}
+	}
+	if data.SiteType == "reverse_proxy" {
+		return ssh.ValidateProxyPassURL(data.ProxyPassURL)
+	}
+	socket := strings.TrimPrefix(data.FPMSocket, "unix:")
+	if socket == "" {
+		return nil
+	}
+	if strings.HasPrefix(socket, "/") {
+		if err := ssh.ValidateConfigPath(socket); err != nil {
+			return fmt.Errorf("invalid php-fpm socket: %w", err)
+		}
+		return nil
+	}
+	if strings.ContainsAny(socket, " \t;{}#'\"`$\\|&<>") {
+		return fmt.Errorf("invalid php-fpm socket: %s", socket)
+	}
+	return nil
+}
+
 // WebServerEngine encapsulates web server specific provisioning, syntax verification,
 // activation, deactivation, and lifecycle management.
 type WebServerEngine interface {
@@ -179,6 +209,9 @@ func (e *NginxEngine) BuildVirtualHost(in SiteInput) (string, error) {
 	}
 
 	data := prepareTemplateData(in)
+	if err := validateTemplateData(data); err != nil {
+		return "", err
+	}
 	var buf bytes.Buffer
 	if err := tmpl.Execute(&buf, data); err != nil {
 		return "", fmt.Errorf("failed to execute nginx template: %w", err)
@@ -270,6 +303,9 @@ func (e *ApacheEngine) BuildVirtualHost(in SiteInput) (string, error) {
 	}
 
 	data := prepareTemplateData(in)
+	if err := validateTemplateData(data); err != nil {
+		return "", err
+	}
 	if strings.HasPrefix(data.FPMSocket, "unix:") {
 		data.FPMSocket = strings.TrimPrefix(data.FPMSocket, "unix:")
 	}

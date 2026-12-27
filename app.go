@@ -190,9 +190,9 @@ func (a *App) bootstrapServices(dbPath string) error {
 	mailService := mail.NewService(cfg, sqliteDB, vault, pool, engine)
 	dnsService := dns.NewService(cfg, sqliteDB, vault, pool, engine)
 
-	siteDiagWf := workflows.NewSiteDiagnosticsWorkflow(sqliteDB, siteService, securityService, vault, pool, cfg.KnownHostsPath)
-	secAuditWf := workflows.NewSecurityAuditWorkflow(sqliteDB, securityService, vault, pool, cfg.KnownHostsPath)
-	configOptWf := workflows.NewConfigOptimizerWorkflow(sqliteDB, securityService, vault, pool, cfg.KnownHostsPath)
+	siteDiagWf := workflows.NewSiteDiagnosticsWorkflow(sqliteDB, siteService, securityService, vault, pool, cfg.KnownHostsPath, cfg)
+	secAuditWf := workflows.NewSecurityAuditWorkflow(sqliteDB, securityService, vault, pool, cfg.KnownHostsPath, cfg)
+	configOptWf := workflows.NewConfigOptimizerWorkflow(sqliteDB, securityService, vault, pool, cfg.KnownHostsPath, cfg)
 
 	aiToolsRegistry := tools.NewRegistry(sqliteDB, nil)
 	tools.RegisterReadOnlyInspectionTools(aiToolsRegistry, sqliteDB, webserverService, phpService, siteService, securityService)

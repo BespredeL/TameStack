@@ -640,6 +640,15 @@ func (e *Engine) runTask(task *db.TaskRecord) {
 	e.executeTask(task)
 }
 
+func taskTimeout(operationType string) time.Duration {
+	switch operationType {
+	case "backup_create", "backup_restore", "db_backup", "db_restore":
+		return 6 * time.Hour
+	default:
+		return 60 * time.Minute
+	}
+}
+
 func (e *Engine) executeTask(task *db.TaskRecord) {
 	e.mu.Lock()
 	parent := e.appCtx
@@ -648,7 +657,7 @@ func (e *Engine) executeTask(task *db.TaskRecord) {
 	if parent == nil {
 		parent = context.Background()
 	}
-	ctx, cancel := context.WithTimeout(parent, 60*time.Minute)
+	ctx, cancel := context.WithTimeout(parent, taskTimeout(task.OperationType))
 	defer cancel()
 
 	ctrl := e.getOrCreateControl(task.ID)
@@ -719,6 +728,10 @@ func (e *Engine) executeTask(task *db.TaskRecord) {
 			task.Status = string(StatusCancelled)
 			task.ErrorMessage = "Operation cancelled by user."
 			logger.Warn("Task cancelled by user.")
+		} else if ctx.Err() == context.DeadlineExceeded {
+			task.Status = string(StatusFailed)
+			task.ErrorMessage = "Operation stopped: time limit exceeded."
+			logger.Error("Task stopped because the time limit was exceeded.")
 		} else {
 			task.Status = string(StatusFailed)
 			task.ErrorMessage = err.Error()

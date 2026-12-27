@@ -3,6 +3,7 @@ package security
 import (
 	"context"
 	"fmt"
+	"strings"
 
 	"tamestack/internal/config"
 	"tamestack/internal/crypto"
@@ -67,11 +68,12 @@ func (s *Service) execReadOnly(ctx context.Context, serverID, cmd string) (strin
 	}
 	stdout, stderr, code, err := client.NewCommand(cmd).WithSudo().Exec(ctx)
 	if err != nil || code != 0 {
-		if len(stdout) > 0 {
-			return string(stdout), nil
+		detail := strings.TrimSpace(string(stdout))
+		if detail == "" {
+			detail = strings.TrimSpace(string(stderr))
 		}
-		if len(stderr) > 0 {
-			return string(stderr), nil
+		if detail != "" {
+			return detail, fmt.Errorf("command exited with code %d: %s", code, detail)
 		}
 		return "", fmt.Errorf("command exited with code %d: %w", code, err)
 	}

@@ -5,11 +5,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"tamestack/internal/config"
 	"tamestack/internal/crypto"
 	"tamestack/internal/db"
+	"tamestack/internal/module"
 	"tamestack/internal/osadapter"
 	"tamestack/internal/ssh"
 	"tamestack/internal/tasks"
@@ -71,8 +73,23 @@ func (s *Service) GetServer(ctx context.Context, id string) (*db.ServerRecord, e
 }
 
 // InspectHostKey probes the remote SSH port and checks it against known_hosts.
-func (s *Service) InspectHostKey(host string, port int) (*ssh.HostKeyInspection, error) {
-	return ssh.InspectHostKey(s.cfg.KnownHostsPath, host, port, 10*time.Second)
+// When jumpServerID is set, the probe is dialed through that bastion.
+func (s *Service) InspectHostKey(host string, port int, jumpServerID string) (*ssh.HostKeyInspection, error) {
+	if strings.TrimSpace(jumpServerID) == "" {
+		return ssh.InspectHostKey(s.cfg.KnownHostsPath, host, port, 10*time.Second)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	opts, _, err := module.ResolveSSHOptions(ctx, s.cfg, s.database, s.vault, jumpServerID)
+	if err != nil {
+		return nil, fmt.Errorf("не удалось подготовить jump-хост: %w", err)
+	}
+	jump, err := ssh.Connect(ctx, opts)
+	if err != nil {
+		return nil, fmt.Errorf("не удалось подключиться к jump-хосту: %w", err)
+	}
+	defer jump.Close()
+	return ssh.InspectHostKeyViaJump(s.cfg.KnownHostsPath, host, port, 10*time.Second, jump)
 }
 
 // AcceptHostKey saves the approved host key into the user's known_hosts file.
@@ -243,7 +260,7 @@ func (s *Service) TestConnection(ctx context.Context, serverID string) (bool, st
 		return false, "", fmt.Errorf("server %s not found: %w", serverID, err)
 	}
 
-	opts, err := ssh.OptionsForServer(s.vault, record, s.cfg.KnownHostsPath, 10*time.Second)
+	opts, _, err := module.ResolveSSHOptions(ctx, s.cfg, s.database, s.vault, record.ID)
 	if err != nil {
 		return false, "", err
 	}
@@ -282,7 +299,7 @@ func (s *Service) handleDiagnosticsTask(ctx context.Context, task *db.TaskRecord
 		return "", fmt.Errorf("server %s not found: %w", task.ServerID, err)
 	}
 
-	opts, err := ssh.OptionsForServer(s.vault, record, s.cfg.KnownHostsPath, 15*time.Second)
+	opts, _, err := module.ResolveSSHOptions(ctx, s.cfg, s.database, s.vault, record.ID)
 	if err != nil {
 		return "", err
 	}

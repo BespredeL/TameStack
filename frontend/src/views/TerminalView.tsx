@@ -423,7 +423,6 @@ export const TerminalView: React.FC<TerminalViewProps> = ({
       Object.keys(sessions).forEach((sessionId) => {
         sessions[sessionId].cleanup?.();
         sessions[sessionId].term.dispose();
-        CloseTerminalSession(sessionId).catch(() => {});
       });
       terminalRefs.current = {};
     };

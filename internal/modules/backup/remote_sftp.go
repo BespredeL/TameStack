@@ -51,6 +51,9 @@ func (s *Service) TransferBackupSFTP(ctx context.Context, req RemoteTransferRequ
 	if b.FilePath == "" {
 		return nil, fmt.Errorf("у бэкапа не указан путь к файлу")
 	}
+	if err := ssh.ValidateRemotePath(b.FilePath, false); err != nil {
+		return nil, fmt.Errorf("недопустимый путь к архиву: %w", err)
+	}
 
 	srcClient, _, err := s.GetSSHClient(ctx, req.SourceServerID)
 	if err != nil {
@@ -74,7 +77,13 @@ func (s *Service) TransferBackupSFTP(ctx context.Context, req RemoteTransferRequ
 		return nil, fmt.Errorf("не удалось создать каталог %s на целевом сервере: %w", req.TargetDir, err)
 	}
 
-	srcFile, err := srcSFTP.Open(b.FilePath)
+	stageFile, cleanupStage, err := stagePrivateBackupCopy(ctx, srcClient, b.FilePath)
+	if err != nil {
+		return nil, err
+	}
+	defer cleanupStage()
+
+	srcFile, err := srcSFTP.Open(stageFile)
 	if err != nil {
 		return nil, fmt.Errorf("не удалось открыть файл бэкапа %s: %w", b.FilePath, err)
 	}

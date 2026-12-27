@@ -18,7 +18,9 @@ import (
 	"tamestack/internal/tasks"
 )
 
-var webshellRegexPattern = `eval\s*\(.*(base64_decode|gzinflate|str_rot13|gzuncompress|bzdecompress|hex2bin)|assert\s*\(\s*\$_(POST|GET|REQUEST|COOKIE)|(system|shell_exec|exec|passthru|popen|proc_open|call_user_func|call_user_func_array|create_function)\s*\(.*\$_(POST|GET|REQUEST|COOKIE)|\$_POST\[.+\]\s*\(\s*\$_POST|(c99shell|r57shell|WSO_VERSION|FilesMan|ALFA_DATA|Mini\s*Shell|b374k)|(preg_replace|mb_ereg_replace)\s*\(.*[\x27\x22]/e[\x27\x22]|(auto_prepend_file|auto_append_file)\s*=`
+var webshellRegexPattern = `eval\s*\(.*(base64_decode|gzinflate|str_rot13|gzuncompress|bzdecompress|hex2bin)|assert\s*\(\s*\$_(POST|GET|REQUEST|COOKIE)|(system|shell_exec|exec|passthru|popen|proc_open|call_user_func|call_user_func_array|create_function)\s*\(.*\$_(POST|GET|REQUEST|COOKIE)|\$_POST\[.+\]\s*\(\s*\$_POST|(c99shell|r57shell|WSO_VERSION|FilesMan|ALFA_DATA|Mini\s*Shell|b374k)|(preg_replace|mb_ereg_replace)\s*\(\s*['"].*/e['"]|(auto_prepend_file|auto_append_file)\s*=`
+
+const findPruneExpr = `\( -name vendor -o -name node_modules -o -name .git -o -name cache \) -prune`
 
 var uploadDirNames = []string{
 	"upload", "uploads", "wp-content/uploads", "images", "img", "media", "cache", "tmp", "storage/app/public",
@@ -120,7 +122,7 @@ if [ ! -d "$TARGET" ]; then
   echo "DIR_NOT_FOUND"
   exit 2
 fi
-(nice -n 19 find "$TARGET" -xdev \( -path '*/vendor/*' -prune -o -path '*/node_modules/*' -prune -o -path '*/.git/*' -prune -o -path '*/cache/*' -prune \) -o -type f %s %s -size -10M -printf '%%p\t%%s\t%%m\t%%u:%%g\t%%Ts\n' 2>/dev/null || nice -n 19 find "$TARGET" -xdev \( -path '*/vendor/*' -prune -o -path '*/node_modules/*' -prune -o -path '*/.git/*' -prune -o -path '*/cache/*' -prune \) -o -type f %s %s -size -10M -exec stat -c '%%n\t%%s\t%%a\t%%U:%%G\t%%Y' {} + 2>/dev/null)%s`,
+(nice -n 19 find "$TARGET" -xdev `+findPruneExpr+` -o -type f %s %s -size -10M -printf '%%p\t%%s\t%%m\t%%u:%%g\t%%Ts\n' 2>/dev/null || nice -n 19 find "$TARGET" -xdev `+findPruneExpr+` -o -type f %s %s -size -10M -exec stat -c '%%n\t%%s\t%%a\t%%U:%%G\t%%Y' {} + 2>/dev/null)%s`,
 		ssh.ShellEscape(cleanPath), timeArg, typeArg, timeArg, typeArg, headClause,
 	)
 
@@ -253,7 +255,7 @@ fi
 				}
 
 				grepCmd := fmt.Sprintf(
-					"nice -n 19 grep -i -E -n -H -m 2 %s %s 2>/dev/null",
+					"nice -n 19 grep -i -E -n -H -m 2 -- %s %s 2>/dev/null",
 					ssh.ShellEscape(webshellRegexPattern),
 					strings.Join(escapedPaths, " "),
 				)
@@ -263,11 +265,9 @@ fi
 					gScanner := newLineScanner(grepOut)
 					for gScanner.Scan() {
 						gLine := gScanner.Text()
-						parts := strings.SplitN(gLine, ":", 3)
-						if len(parts) >= 3 {
-							matchedPath := parts[0]
-							lineNum := parts[1]
-							snippet := strings.TrimSpace(parts[2])
+						matchedPath, lineNum, snippet, ok := parseGrepHit(gLine)
+						if ok {
+							snippet = strings.TrimSpace(snippet)
 							if len(snippet) > 160 {
 								snippet = snippet[:160] + "..."
 							}
@@ -285,7 +285,7 @@ fi
 
 				for _, cs := range activeCustomSignatures {
 					csGrepCmd := fmt.Sprintf(
-						"grep -i -E -n -H -m 2 %s %s 2>/dev/null",
+						"grep -i -E -n -H -m 2 -- %s %s 2>/dev/null",
 						ssh.ShellEscape(cs.Pattern),
 						strings.Join(escapedPaths, " "),
 					)
@@ -294,11 +294,9 @@ fi
 						csScanner := newLineScanner(csOut)
 						for csScanner.Scan() {
 							csLine := csScanner.Text()
-							parts := strings.SplitN(csLine, ":", 3)
-							if len(parts) >= 3 {
-								matchedPath := parts[0]
-								lineNum := parts[1]
-								snippet := strings.TrimSpace(parts[2])
+							matchedPath, lineNum, snippet, ok := parseGrepHit(csLine)
+							if ok {
+								snippet = strings.TrimSpace(snippet)
 								if len(snippet) > 160 {
 									snippet = snippet[:160] + "..."
 								}
@@ -356,13 +354,13 @@ fi
 					longOut, _ := s.execCmd(ctx, client, longLineCmd)
 					if longOut != "" {
 						for _, line := range strings.Split(longOut, "\n") {
-							parts := strings.SplitN(strings.TrimSpace(line), ":", 2)
-							if len(parts) == 2 {
-								if f, ok := candidatesMap[parts[0]]; ok {
+							matchedPath, lineNum, ok := parsePathLineSuffix(strings.TrimSpace(line))
+							if ok {
+								if f, ok := candidatesMap[matchedPath]; ok {
 									if f.ThreatLevel == string(ThreatClean) {
 										f.ThreatLevel = string(ThreatSuspicious)
 									}
-									f.Reasons = appendUnique(f.Reasons, fmt.Sprintf("Аномально длинная строка (>4000 символов, строка %s)", parts[1]))
+									f.Reasons = appendUnique(f.Reasons, fmt.Sprintf("Аномально длинная строка (>4000 символов, строка %s)", lineNum))
 								}
 							}
 						}
@@ -506,6 +504,38 @@ func (s *Service) SaveScannedFile(ctx context.Context, serverID, filePath, conte
 		return fmt.Errorf("ошибка сохранения файла: %w", err)
 	}
 	return nil
+}
+
+// parseGrepHit splits grep -H -n output. The path may itself contain colons,
+// so the line number is the first :<digits>: group rather than the first colon.
+func parseGrepHit(line string) (matchedPath, lineNum, snippet string, ok bool) {
+	for i := 0; i < len(line); i++ {
+		if line[i] != ':' {
+			continue
+		}
+		j := i + 1
+		for j < len(line) && line[j] >= '0' && line[j] <= '9' {
+			j++
+		}
+		if j > i+1 && j < len(line) && line[j] == ':' {
+			return line[:i], line[i+1 : j], line[j+1:], true
+		}
+	}
+	return "", "", "", false
+}
+
+func parsePathLineSuffix(line string) (matchedPath, lineNum string, ok bool) {
+	idx := strings.LastIndex(line, ":")
+	if idx <= 0 || idx == len(line)-1 {
+		return "", "", false
+	}
+	lineNum = line[idx+1:]
+	for _, ch := range lineNum {
+		if ch < '0' || ch > '9' {
+			return "", "", false
+		}
+	}
+	return line[:idx], lineNum, true
 }
 
 func validateSafeFilePath(p string) error {

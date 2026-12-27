@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { getErrorMessage } from '../utils/errors';
 import { EventsOn } from '../../wailsjs/runtime/runtime';
 
@@ -58,6 +58,8 @@ export const SitesView: React.FC<SitesViewProps> = ({
   const [search, setSearch] = useState('');
   const [isDiscovering, setIsDiscovering] = useState(false);
   const [discoverMessage, setDiscoverMessage] = useState<string | null>(null);
+  const serverRef = useRef(selectedServerID);
+  serverRef.current = selectedServerID;
   const [isCreateOpen, setIsCreateOpen] = useState(false);
   const [logsSite, setLogsSite] = useState<db.SiteRecord | null>(null);
   const [manageSite, setManageSite] = useState<db.SiteRecord | null>(null);
@@ -110,18 +112,23 @@ export const SitesView: React.FC<SitesViewProps> = ({
     setIsDiscovering(true);
     setPageLoading(true, t('sites.scanningVirtualHosts', { server: selectedServer.name }));
     setDiscoverMessage(null);
+    const serverID = selectedServer.id;
     try {
-      const discovered = await DiscoverSites(selectedServer.id);
+      const discovered = await DiscoverSites(serverID);
+      if (serverID !== serverRef.current) return;
       setSites(discovered || []);
       const count = discovered?.length || 0;
       setDiscoverMessage(t('sites.syncComplete', { count }));
       setTimeout(() => setDiscoverMessage(null), 6000);
     } catch (err: unknown) {
+      if (serverID !== serverRef.current) return;
       console.error('Discover sites error:', err);
       setDiscoverMessage(t('sites.discoverError', { error: getErrorMessage(err) }));
     } finally {
-      setIsDiscovering(false);
-      setPageLoading(false);
+      if (serverID === serverRef.current) {
+        setIsDiscovering(false);
+        setPageLoading(false);
+      }
     }
   };
 

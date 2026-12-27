@@ -638,8 +638,8 @@ export function InspectDatabases(arg1) {
   return window['go']['main']['App']['InspectDatabases'](arg1);
 }
 
-export function InspectHostKey(arg1, arg2) {
-  return window['go']['main']['App']['InspectHostKey'](arg1, arg2);
+export function InspectHostKey(arg1, arg2, arg3) {
+  return window['go']['main']['App']['InspectHostKey'](arg1, arg2, arg3);
 }
 
 export function InspectPHPVersions(arg1) {

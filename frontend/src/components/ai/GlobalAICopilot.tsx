@@ -383,7 +383,10 @@ export const GlobalAICopilot: React.FC<GlobalAICopilotProps> = ({
         setIsStreaming(false);
         setStreamingContent('');
         AIListMessages(data.conversation_id)
-          .then((msgs: any) => setMessages((msgs || []) as AIMessageRecord[]))
+          .then((msgs: any) => {
+            if (streamConvRef.current !== data.conversation_id) return;
+            setMessages((msgs || []) as AIMessageRecord[]);
+          })
           .catch(() => {});
       }
     });
@@ -443,9 +446,14 @@ export const GlobalAICopilot: React.FC<GlobalAICopilotProps> = ({
   const suggestions = getTabSuggestions(currentTab, t);
 
   const startNewChat = async () => {
+    if (convId && isStreaming) {
+      AICancelStream(convId).catch(() => {});
+    }
+    streamConvRef.current = null;
     setConvId(null);
     setMessages([]);
     setStreamingContent('');
+    setIsStreaming(false);
     setError(null);
   };
 

@@ -14,6 +14,17 @@ import (
 	"tamestack/internal/tasks"
 )
 
+func ufwCommentArg(comment string) (string, error) {
+	comment = strings.TrimSpace(comment)
+	if comment == "" {
+		return "", nil
+	}
+	if strings.ContainsAny(comment, "\r\n\x00") || len(comment) > 120 {
+		return "", fmt.Errorf("комментарий правила содержит недопустимые символы")
+	}
+	return ssh.ShellEscape(comment), nil
+}
+
 // --- Firewall (UFW / Firewalld) ---
 
 // GetFirewallStatus detects the firewall type and reads its current status.
@@ -211,7 +222,10 @@ func (s *Service) handleFirewallToggleTask(ctx context.Context, task *db.TaskRec
 				sshPort = 22
 			}
 			logger.Info(fmt.Sprintf("Гарантируем сетевой доступ: открытие портов SSH (%d/tcp), HTTP (80/tcp) и HTTPS (443/tcp)...", sshPort))
-			_, _ = s.execCmd(ctx, client, fmt.Sprintf("ufw allow %d/tcp comment 'TameStack SSH' && ufw allow 80/tcp comment 'HTTP Web' && ufw allow 443/tcp comment 'HTTPS Web'", sshPort))
+			allowOut, allowErr := s.execCmd(ctx, client, fmt.Sprintf("ufw allow %d/tcp comment 'TameStack SSH' && ufw allow 80/tcp comment 'HTTP Web' && ufw allow 443/tcp comment 'HTTPS Web'", sshPort))
+			if allowErr != nil {
+				return "", fmt.Errorf("не удалось открыть порт SSH перед включением ufw: %w: %s", allowErr, allowOut)
+			}
 
 			logger.SetStep("Включение UFW брандмауэра", 60)
 			out, err := s.execCmd(ctx, client, "ufw --force enable")
@@ -235,7 +249,10 @@ func (s *Service) handleFirewallToggleTask(ctx context.Context, task *db.TaskRec
 			if sshPort == 0 {
 				sshPort = 22
 			}
-			_, _ = s.execCmd(ctx, client, fmt.Sprintf("firewall-cmd --permanent --add-port=%d/tcp && firewall-cmd --permanent --add-service=http && firewall-cmd --permanent --add-service=https 2>/dev/null || true", sshPort))
+			allowOut, allowErr := s.execCmd(ctx, client, fmt.Sprintf("firewall-cmd --permanent --add-port=%d/tcp && firewall-cmd --permanent --add-service=http && firewall-cmd --permanent --add-service=https", sshPort))
+			if allowErr != nil {
+				return "", fmt.Errorf("не удалось открыть порт SSH перед запуском firewalld: %w: %s", allowErr, allowOut)
+			}
 			out, err := s.execCmd(ctx, client, "systemctl enable --now firewalld && firewall-cmd --reload")
 			if err != nil {
 				return "", fmt.Errorf("ошибка запуска firewalld: %w: %s", err, out)
@@ -332,8 +349,11 @@ func (s *Service) handleFirewallAddRuleTask(ctx context.Context, task *db.TaskRe
 		cmdParts = append(cmdParts, "port", req.Port)
 
 		if req.Comment != "" {
-			cleanComment := strings.ReplaceAll(req.Comment, "'", "")
-			cmdParts = append(cmdParts, "comment", fmt.Sprintf("'%s'", cleanComment))
+			commentArg, commentErr := ufwCommentArg(req.Comment)
+			if commentErr != nil {
+				return "", commentErr
+			}
+			cmdParts = append(cmdParts, "comment", commentArg)
 		}
 
 		fullCmd := strings.Join(cmdParts, " ")
@@ -453,8 +473,11 @@ func (s *Service) handleFirewallUpdateRuleTask(ctx context.Context, task *db.Tas
 		cmdParts = append(cmdParts, "port", req.Port)
 
 		if req.Comment != "" {
-			cleanComment := strings.ReplaceAll(req.Comment, "'", "")
-			cmdParts = append(cmdParts, "comment", fmt.Sprintf("'%s'", cleanComment))
+			commentArg, commentErr := ufwCommentArg(req.Comment)
+			if commentErr != nil {
+				return "", commentErr
+			}
+			cmdParts = append(cmdParts, "comment", commentArg)
 		}
 
 		fullCmd := strings.Join(cmdParts, " ")

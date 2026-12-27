@@ -37,10 +37,23 @@ export const TaskModal: React.FC<TaskModalProps> = ({ task, onClose }) => {
     setCurrentTask(task);
     if (!task) return;
 
-    // Load initial logs from DB
-    GetTaskLogs(task.id)
-      .then((l) => setLogs(l as TaskLogRecord[]))
-      .catch(console.error);
+    let cancelled = false;
+    const taskID = task.id;
+    setLogs([]);
+
+    // Load initial logs from DB and keep any live lines that arrived first.
+    GetTaskLogs(taskID)
+      .then((l) => {
+        if (cancelled) return;
+        const fetched = (l || []) as TaskLogRecord[];
+        setLogs((prev) => {
+          const live = prev.filter((entry) => entry.id < 0);
+          return [...fetched, ...live];
+        });
+      })
+      .catch((err) => {
+        if (!cancelled) console.error(err);
+      });
 
     // Listen to real-time events for this task
     const cleanupLog = EventsOn('task:log', (data: any) => {
@@ -86,6 +99,7 @@ export const TaskModal: React.FC<TaskModalProps> = ({ task, onClose }) => {
     });
 
     return () => {
+      cancelled = true;
       if (typeof cleanupLog === 'function') cleanupLog();
       if (typeof cleanupProgress === 'function') cleanupProgress();
       if (typeof cleanupPaused === 'function') cleanupPaused();
@@ -112,6 +126,7 @@ export const TaskModal: React.FC<TaskModalProps> = ({ task, onClose }) => {
       await CancelTask(currentTask.id);
     } catch (err) {
       console.error(err);
+      alert(err instanceof Error ? err.message : String(err));
     } finally {
       setIsCancelling(false);
     }
@@ -178,7 +193,7 @@ export const TaskModal: React.FC<TaskModalProps> = ({ task, onClose }) => {
             <Button
               variant="secondary"
               size="xs"
-              onClick={() => PauseTask(currentTask.id).catch(console.error)}
+              onClick={() => PauseTask(currentTask.id).catch((err) => alert(err instanceof Error ? err.message : String(err)))}
               icon={<Pause className="w-3.5 h-3.5 text-amber-400" />}
             >
               {t('tasks.pauseBtn')}
@@ -188,7 +203,7 @@ export const TaskModal: React.FC<TaskModalProps> = ({ task, onClose }) => {
             <Button
               variant="secondary"
               size="xs"
-              onClick={() => ResumeTask(currentTask.id).catch(console.error)}
+              onClick={() => ResumeTask(currentTask.id).catch((err) => alert(err instanceof Error ? err.message : String(err)))}
               icon={<Play className="w-3.5 h-3.5 text-emerald-400" />}
             >
               {t('tasks.resumeBtn')}

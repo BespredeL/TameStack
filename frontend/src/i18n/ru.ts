@@ -3014,6 +3014,7 @@ export const ru: Translations = {
     colMem: '% RAM',
     colCommand: 'Команда',
     collectingMetrics: 'Сбор метрик сервера...',
+    metricsError: 'Не удалось получить метрики сервера: {error}',
     checkError: 'Ошибка проверки адреса: {error}',
     autoRefreshTooltip: 'Автообновление метрик каждые 4 сек',
     liveActive: 'Live активен',

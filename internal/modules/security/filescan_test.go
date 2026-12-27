@@ -113,6 +113,7 @@ func TestWebshellRegexPatternCompilesAndMatches(t *testing.T) {
 		`eval(hex2bin($payload))`,
 		`call_user_func($_POST['fn'], $_GET['arg'])`,
 		`auto_prepend_file = /tmp/shell.php`,
+		`preg_replace('/.*/e', $_POST['x'], 'y')`,
 	}
 	for _, s := range samples {
 		if !re.MatchString(s) {
@@ -148,6 +149,13 @@ func TestIsAllowedQuarantinePath(t *testing.T) {
 		if isAllowedQuarantinePath(p) {
 			t.Errorf("expected quarantine path %q to be rejected", p)
 		}
+	}
+}
+
+func TestParseGrepHitKeepsColonInPath(t *testing.T) {
+	path, line, snippet, ok := parseGrepHit("/var/www/site/a:b.php:12:eval(base64_decode($x))")
+	if !ok || path != "/var/www/site/a:b.php" || line != "12" || snippet != "eval(base64_decode($x))" {
+		t.Fatalf("unexpected grep parse: %q %q %q %v", path, line, snippet, ok)
 	}
 }
 

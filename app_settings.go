@@ -14,6 +14,7 @@ import (
 	"tamestack/internal/db"
 	"tamestack/internal/logger"
 	"tamestack/internal/vaultops"
+	"github.com/google/uuid"
 	wailsRuntime "github.com/wailsapp/wails/v2/pkg/runtime"
 )
 
@@ -189,11 +190,31 @@ func (a *App) ExportSupportBundle() (string, error) {
 }
 
 type portableConfigBundle struct {
-	Version    string                     `json:"version"`
-	ExportedAt string                     `json:"exported_at"`
-	Servers    []*db.ServerRecord         `json:"servers"`
-	AISettings map[string]string          `json:"ai_settings"`
-	Memory     []*db.AIMemoryFactRecord   `json:"ai_memory_facts"`
+	Version    string                   `json:"version"`
+	ExportedAt string                   `json:"exported_at"`
+	Servers    []portableServer         `json:"servers"`
+	AISettings map[string]string        `json:"ai_settings"`
+	Memory     []*db.AIMemoryFactRecord `json:"ai_memory_facts"`
+}
+
+// portableServer carries connection secrets inside the password-sealed bundle.
+// db.ServerRecord hides those fields from JSON, so they cannot ride along on the record itself.
+type portableServer struct {
+	ID            string   `json:"id"`
+	Name          string   `json:"name"`
+	Host          string   `json:"host"`
+	Port          int      `json:"port"`
+	Username      string   `json:"username"`
+	AuthType      string   `json:"auth_type"`
+	SSHHostKey    string   `json:"ssh_host_key"`
+	JumpServerID  string   `json:"jump_server_id"`
+	GroupName     string   `json:"group_name"`
+	Tags          []string `json:"tags"`
+	IsFavorite    bool     `json:"is_favorite"`
+	Mode          string   `json:"mode"`
+	Secret        string   `json:"secret,omitempty"`
+	SudoPassword  string   `json:"sudo_password,omitempty"`
+	KeyPassphrase string   `json:"key_passphrase,omitempty"`
 }
 
 // ExportEncryptedConfig saves servers (metadata + connection params, without raw plaintext secrets),
@@ -217,12 +238,23 @@ func (a *App) ExportEncryptedConfig(password string) (string, error) {
 		if err != nil {
 			return "", err
 		}
+		portable := make([]portableServer, 0, len(servers))
+		for _, srv := range servers {
+			if srv == nil {
+				continue
+			}
+			item, convErr := a.exportPortableServer(srv)
+			if convErr != nil {
+				return "", convErr
+			}
+			portable = append(portable, item)
+		}
 		aiSettings, _ := a.database.GetAllAIGlobalSettings(a.ctx)
 		facts, _ := a.database.ListAIMemoryFacts(a.ctx, nil)
 		bundle := portableConfigBundle{
 			Version:    AppVersion,
 			ExportedAt: time.Now().UTC().Format(time.RFC3339),
-			Servers:    servers,
+			Servers:    portable,
 			AISettings: aiSettings,
 			Memory:     facts,
 		}
@@ -276,14 +308,19 @@ func (a *App) ImportEncryptedConfig(password string) (int, error) {
 			}
 		}
 		for _, srv := range bundle.Servers {
-			if srv == nil || srv.Host == "" {
+			if srv.Host == "" {
 				continue
 			}
-			if _, err := a.database.GetServer(a.ctx, srv.ID); err == nil {
-				continue // skip existing server IDs
+			if srv.ID != "" {
+				if _, err := a.database.GetServer(a.ctx, srv.ID); err == nil {
+					continue // skip existing server IDs
+				}
 			}
-			srv.Status = "unknown"
-			if err := a.database.SaveServer(a.ctx, srv); err == nil {
+			record, convErr := a.importPortableServer(srv)
+			if convErr != nil {
+				return imported, convErr
+			}
+			if err := a.database.SaveServer(a.ctx, record); err == nil {
 				imported++
 			}
 		}
@@ -297,4 +334,80 @@ func (a *App) ImportEncryptedConfig(password string) (int, error) {
 		}
 		return imported, nil
 	})
+}
+
+func (a *App) exportPortableServer(srv *db.ServerRecord) (portableServer, error) {
+	item := portableServer{
+		ID: srv.ID, Name: srv.Name, Host: srv.Host, Port: srv.Port, Username: srv.Username,
+		AuthType: srv.AuthType, SSHHostKey: srv.SSHHostKey, JumpServerID: srv.JumpServerID,
+		GroupName: srv.GroupName, Tags: srv.Tags, IsFavorite: srv.IsFavorite, Mode: srv.Mode,
+	}
+	if srv.AuthType != "agent" && srv.EncryptedSecret != "" {
+		secret, err := a.vault.Decrypt(srv.EncryptedSecret)
+		if err != nil {
+			return portableServer{}, fmt.Errorf("не удалось расшифровать учётные данные сервера %s: %w", srv.Name, err)
+		}
+		item.Secret = secret
+	}
+	if srv.EncryptedSudoSecret != "" {
+		sudo, err := a.vault.Decrypt(srv.EncryptedSudoSecret)
+		if err != nil {
+			return portableServer{}, fmt.Errorf("не удалось расшифровать sudo-пароль сервера %s: %w", srv.Name, err)
+		}
+		item.SudoPassword = sudo
+	}
+	if srv.EncryptedKeyPassphrase != "" {
+		pass, err := a.vault.Decrypt(srv.EncryptedKeyPassphrase)
+		if err != nil {
+			return portableServer{}, fmt.Errorf("не удалось расшифровать пароль ключа сервера %s: %w", srv.Name, err)
+		}
+		item.KeyPassphrase = pass
+	}
+	return item, nil
+}
+
+func (a *App) importPortableServer(srv portableServer) (*db.ServerRecord, error) {
+	if srv.AuthType != "agent" && strings.TrimSpace(srv.Secret) == "" {
+		return nil, fmt.Errorf("в файле экспорта нет учётных данных сервера %s; импорт остановлен, чтобы не сохранить сервер без доступа", srv.Host)
+	}
+	record := &db.ServerRecord{
+		ID: srv.ID, Name: srv.Name, Host: srv.Host, Port: srv.Port, Username: srv.Username,
+		AuthType: srv.AuthType, SSHHostKey: srv.SSHHostKey, JumpServerID: srv.JumpServerID,
+		GroupName: srv.GroupName, Tags: srv.Tags, IsFavorite: srv.IsFavorite, Mode: srv.Mode,
+		Status: "unknown",
+	}
+	if record.ID == "" {
+		record.ID = uuid.New().String()
+	}
+	if record.Name == "" {
+		record.Name = record.Host
+	}
+	if record.Port <= 0 {
+		record.Port = 22
+	}
+	if record.Username == "" {
+		record.Username = "root"
+	}
+	if srv.AuthType != "agent" {
+		enc, err := a.vault.Encrypt(srv.Secret)
+		if err != nil {
+			return nil, fmt.Errorf("не удалось сохранить учётные данные сервера %s: %w", srv.Host, err)
+		}
+		record.EncryptedSecret = enc
+	}
+	if srv.SudoPassword != "" {
+		enc, err := a.vault.Encrypt(srv.SudoPassword)
+		if err != nil {
+			return nil, err
+		}
+		record.EncryptedSudoSecret = enc
+	}
+	if srv.KeyPassphrase != "" {
+		enc, err := a.vault.Encrypt(srv.KeyPassphrase)
+		if err != nil {
+			return nil, err
+		}
+		record.EncryptedKeyPassphrase = enc
+	}
+	return record, nil
 }

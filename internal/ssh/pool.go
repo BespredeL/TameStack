@@ -38,7 +38,7 @@ func (p *Pool) Get(ctx context.Context, serverID string, opts ClientOptions) (*S
 	p.mu.Unlock()
 
 	if existing != nil {
-		if existing.IsAlive() {
+		if existing.IsAlive() && existing.SameJump(opts) {
 			p.applySudo(existing, opts)
 			p.touch(serverID)
 			return existing, nil

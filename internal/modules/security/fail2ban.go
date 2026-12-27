@@ -18,6 +18,66 @@ import (
 
 // --- Fail2ban ---
 
+func validateFail2banPort(port string) error {
+	if port == "" {
+		return fmt.Errorf("не указан порт джейла")
+	}
+	for _, part := range strings.Split(port, ",") {
+		part = strings.TrimSpace(part)
+		if part == "" {
+			return fmt.Errorf("недопустимый порт джейла %q", port)
+		}
+		if err := ssh.ValidatePortSpec(part); err == nil {
+			continue
+		}
+		if err := ssh.ValidateToken(part, "jail port"); err != nil {
+			return fmt.Errorf("недопустимый порт джейла %q", port)
+		}
+	}
+	return nil
+}
+
+func validateFail2banDuration(value, label string) error {
+	if value == "-1" {
+		return nil
+	}
+	if value == "" {
+		return fmt.Errorf("не указан %s", label)
+	}
+	digits := value
+	last := value[len(value)-1]
+	if last < '0' || last > '9' {
+		if last != 's' && last != 'm' && last != 'h' && last != 'd' && last != 'w' {
+			return fmt.Errorf("недопустимый %s %q", label, value)
+		}
+		digits = value[:len(value)-1]
+	}
+	if digits == "" {
+		return fmt.Errorf("недопустимый %s %q", label, value)
+	}
+	for _, ch := range digits {
+		if ch < '0' || ch > '9' {
+			return fmt.Errorf("недопустимый %s %q", label, value)
+		}
+	}
+	return nil
+}
+
+func validateFail2banIgnoreIP(value string) error {
+	if value == "" {
+		return nil
+	}
+	for _, part := range strings.Fields(value) {
+		if part == "any" || part == "anywhere" {
+			return fmt.Errorf("недопустимый ignoreip %q", part)
+		}
+		if err := ssh.ValidateSource(part); err != nil {
+			return fmt.Errorf("недопустимый ignoreip %q", part)
+		}
+	}
+	return nil
+}
+
 func formatSecondsToDuration(secStr string) string {
 	s := strings.TrimSpace(secStr)
 	if s == "" {
@@ -596,19 +656,34 @@ func (s *Service) handleFail2banSaveJailTask(ctx context.Context, task *db.TaskR
 		req.Port = "ssh"
 	}
 
-	cleanVal := func(s string) string {
-		s = strings.ReplaceAll(s, "\n", "")
-		s = strings.ReplaceAll(s, "\r", "")
-		s = strings.ReplaceAll(s, "'", "")
-		s = strings.ReplaceAll(s, `"`, "")
-		return strings.TrimSpace(s)
+	req.Port = strings.TrimSpace(req.Port)
+	req.FindTime = strings.TrimSpace(req.FindTime)
+	req.BanTime = strings.TrimSpace(req.BanTime)
+	req.LogPath = strings.TrimSpace(req.LogPath)
+	req.IgnoreIP = strings.TrimSpace(req.IgnoreIP)
+	req.Action = strings.TrimSpace(req.Action)
+	if err := validateFail2banPort(req.Port); err != nil {
+		return "", err
 	}
-	req.Port = cleanVal(req.Port)
-	req.FindTime = cleanVal(req.FindTime)
-	req.BanTime = cleanVal(req.BanTime)
-	req.LogPath = cleanVal(req.LogPath)
-	req.IgnoreIP = cleanVal(req.IgnoreIP)
-	req.Action = cleanVal(req.Action)
+	if err := validateFail2banDuration(req.FindTime, "findtime"); err != nil {
+		return "", err
+	}
+	if err := validateFail2banDuration(req.BanTime, "bantime"); err != nil {
+		return "", err
+	}
+	if req.LogPath != "" {
+		if err := ssh.ValidateRemotePath(req.LogPath, false); err != nil {
+			return "", fmt.Errorf("недопустимый путь лога: %w", err)
+		}
+	}
+	if err := validateFail2banIgnoreIP(req.IgnoreIP); err != nil {
+		return "", err
+	}
+	if req.Action != "" {
+		if err := ssh.ValidateToken(req.Action, "banaction"); err != nil {
+			return "", err
+		}
+	}
 
 	client, _, err := s.getSSHClient(ctx, req.ServerID)
 	if err != nil {
@@ -988,12 +1063,18 @@ enabled = true
 port = ssh
 filter = sshd
 `
-	_, _ = s.execCmd(ctx, client, fmt.Sprintf("cat << 'EOF' > /etc/fail2ban/jail.local\n%s\nEOF", localConfig))
+	if out, err := s.execCmd(ctx, client, fmt.Sprintf("cat << 'EOF' > /etc/fail2ban/jail.local\n%s\nEOF", localConfig)); err != nil {
+		return "", fmt.Errorf("не удалось записать jail.local: %w: %s", err, out)
+	}
 
 	logger.SetStep("Запуск и включение службы Fail2ban", 90)
 	_, _ = s.execCmd(ctx, client, "rm -f /var/run/fail2ban/fail2ban.sock /run/fail2ban/fail2ban.sock 2>/dev/null")
-	_, _ = s.execCmd(ctx, client, "systemctl enable --now fail2ban 2>/dev/null || true")
-	_, _ = s.execCmd(ctx, client, "systemctl restart fail2ban 2>/dev/null || fail2ban-client restart 2>/dev/null || fail2ban-client start 2>/dev/null || true")
+	if out, err := s.execCmd(ctx, client, "systemctl enable --now fail2ban"); err != nil {
+		return "", fmt.Errorf("не удалось запустить fail2ban: %w: %s", err, out)
+	}
+	if out, err := s.execCmd(ctx, client, "systemctl restart fail2ban || fail2ban-client restart || fail2ban-client start"); err != nil {
+		return "", fmt.Errorf("не удалось перезапустить fail2ban: %w: %s", err, out)
+	}
 
 	logger.SetStep("Установка завершена", 100)
 	return "Fail2ban успешно установлен и активирован для защиты SSH", nil

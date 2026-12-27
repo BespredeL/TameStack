@@ -32,6 +32,11 @@ func (b *Base) GetSSHClient(ctx context.Context, serverID string) (*ssh.SSHClien
 	return GetSSHClient(ctx, b.Cfg, b.Database, b.Vault, b.Pool, serverID)
 }
 
+// ResolveSSHOptions builds SSH ClientOptions including any ProxyJump chain with cycle detection.
+func ResolveSSHOptions(ctx context.Context, cfg *config.AppConfig, database db.ServerStore, vault *crypto.Vault, serverID string) (ssh.ClientOptions, *db.ServerRecord, error) {
+	return resolveSSHOptions(ctx, cfg, database, vault, serverID, make(map[string]bool))
+}
+
 // resolveSSHOptions builds SSH ClientOptions including any ProxyJump chain with cycle detection.
 func resolveSSHOptions(ctx context.Context, cfg *config.AppConfig, database db.ServerStore, vault *crypto.Vault, serverID string, visited map[string]bool) (ssh.ClientOptions, *db.ServerRecord, error) {
 	if visited[serverID] {

@@ -4,6 +4,7 @@ import { TaskRecord, ServerRecord } from '../../types';
 import { PauseTask, ResumeTask, CancelTask } from '../../../wailsjs/go/main/App';
 import { useTranslation } from '../../i18n/LanguageContext';
 import { usePrivacy } from '../../context/PrivacyContext';
+import { useConfirm } from '../../context/ConfirmContext';
 import { localizeTaskTitle, localizeTaskStep } from '../../utils/taskI18n';
 
 interface BackgroundTasksDrawerProps {
@@ -24,6 +25,7 @@ export const BackgroundTasksDrawer: React.FC<BackgroundTasksDrawerProps> = ({
   onOpenAllTasks,
 }) => {
   const { t } = useTranslation();
+  const confirm = useConfirm();
   const { maskServerName, maskText } = usePrivacy();
 
   if (!isOpen) return null;
@@ -39,17 +41,18 @@ export const BackgroundTasksDrawer: React.FC<BackgroundTasksDrawerProps> = ({
 
   const handlePause = async (e: React.MouseEvent, id: string) => {
     e.stopPropagation();
-    await PauseTask(id).catch((err) => console.error('PauseTask failed:', err));
+    await PauseTask(id).catch((err) => alert(err instanceof Error ? err.message : String(err)));
   };
 
   const handleResume = async (e: React.MouseEvent, id: string) => {
     e.stopPropagation();
-    await ResumeTask(id).catch((err) => console.error('ResumeTask failed:', err));
+    await ResumeTask(id).catch((err) => alert(err instanceof Error ? err.message : String(err)));
   };
 
   const handleCancel = async (e: React.MouseEvent, id: string) => {
     e.stopPropagation();
-    await CancelTask(id).catch((err) => console.error('CancelTask failed:', err));
+    if (!(await confirm(t('tasks.cancelConfirm'), { danger: true }))) return;
+    await CancelTask(id).catch((err) => alert(err instanceof Error ? err.message : String(err)));
   };
 
   return (

@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { Globe2, Plus, Trash2, RefreshCw, Download, Save, AlertCircle } from 'lucide-react';
 import { ServerRecord, TaskRecord } from '../types';
 import { useServer } from '../context/ServerContext';
@@ -37,6 +37,8 @@ export const DNSView: React.FC<DNSViewProps> = ({
   onOpenAddServer,
 }) => {
   const { selectedServerId, setSelectedServerId } = useServer();
+  const serverRef = useRef(selectedServerId);
+  serverRef.current = selectedServerId;
   const { t } = useTranslation();
   const confirm = useConfirm();
 
@@ -53,15 +55,18 @@ export const DNSView: React.FC<DNSViewProps> = ({
 
   const loadStatus = async () => {
     if (!selectedServerId) return;
+    const serverID = selectedServerId;
     setLoading(true);
     setError(null);
     try {
-      const res = await GetDNSStatus(selectedServerId);
+      const res = await GetDNSStatus(serverID);
+      if (serverID !== serverRef.current) return;
       setStatus(res);
     } catch (err: unknown) {
+      if (serverID !== serverRef.current) return;
       setError(getErrorMessage(err));
     } finally {
-      setLoading(false);
+      if (serverID === serverRef.current) setLoading(false);
     }
   };
 

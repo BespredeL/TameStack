@@ -2,6 +2,7 @@ package ssh
 
 import (
 	"fmt"
+	"net/url"
 	"path"
 	"regexp"
 	"strings"
@@ -191,6 +192,41 @@ func ValidateRemotePath(p string, allowRoot bool) error {
 		return fmt.Errorf("path %s is too broad", clean)
 	}
 	return nil
+}
+
+// configPathUnsafeChars are bytes that would terminate or extend a web-server directive
+// when the path is written into an unquoted nginx or Apache configuration line.
+const configPathUnsafeChars = " \t;{}#'\"`$\\|&<>()*?!"
+
+// ValidateConfigPath accepts an absolute path that is safe to interpolate into a vhost file.
+func ValidateConfigPath(p string) error {
+	if err := ValidateRemotePath(p, false); err != nil {
+		return err
+	}
+	if strings.ContainsAny(p, configPathUnsafeChars) {
+		return fmt.Errorf("path contains characters unsafe for web server config: %s", p)
+	}
+	return nil
+}
+
+// ValidateProxyPassURL accepts an http or https URL with a host and no config metacharacters.
+func ValidateProxyPassURL(raw string) error {
+	raw = strings.TrimSpace(raw)
+	if raw == "" || strings.ContainsAny(raw, " \t\r\n;{}'\"\\") {
+		return fmt.Errorf("invalid proxy url")
+	}
+	parsed, err := url.Parse(raw)
+	if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Host == "" || parsed.User != nil {
+		return fmt.Errorf("proxy url must be http or https")
+	}
+	return nil
+}
+
+// EscapeMySQLString escapes a value for a MySQL single-quoted literal under the default
+// backslash escape mode: backslashes first, then quotes as doubled quotes.
+func EscapeMySQLString(value string) string {
+	value = strings.ReplaceAll(value, `\`, `\\`)
+	return strings.ReplaceAll(value, `'`, `''`)
 }
 
 // ValidateComposeAction restricts docker compose verbs.

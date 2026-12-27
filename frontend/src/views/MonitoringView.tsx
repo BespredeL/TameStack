@@ -38,6 +38,7 @@ import { PageToolbar, Button, Input } from '../components/ui';
 import { useTranslation } from '../i18n/LanguageContext';
 import { useServer } from '../context/ServerContext';
 import { usePrivacy } from '../context/PrivacyContext';
+import { getErrorMessage } from '../utils/errors';
 
 interface MonitoringViewProps {
   servers: ServerRecord[];
@@ -83,7 +84,9 @@ export const MonitoringView: React.FC<MonitoringViewProps> = ({
   // Load sites for the selected server
   useEffect(() => {
     setMetrics(null);
+    setMetricsHistory([]);
     setServerSites([]);
+    setError(null);
     if (!selectedServerId) return;
     let cancelled = false;
     ListSites(selectedServerId)
@@ -109,6 +112,7 @@ export const MonitoringView: React.FC<MonitoringViewProps> = ({
       const data = await GetRealtimeSystemMetrics(serverID);
       if (serverID !== serverRef.current) return;
       setMetrics(data);
+      setError(null);
       GetServerMetricsHistory(serverID, historyHours)
         .then((pts) => {
           if (serverID === serverRef.current) {
@@ -124,7 +128,7 @@ export const MonitoringView: React.FC<MonitoringViewProps> = ({
         .catch(() => {});
     } catch (err: unknown) {
       if (serverID !== serverRef.current) return;
-      setMetrics(null);
+      setError(t('monitoring.metricsError', { error: getErrorMessage(err) }));
     } finally {
       if (serverID === serverRef.current) {
         setIsMetricsLoading(false);
@@ -279,7 +283,7 @@ export const MonitoringView: React.FC<MonitoringViewProps> = ({
 
           <div className="flex items-baseline gap-2">
             <span className="text-3xl font-extrabold text-slate-100 font-mono">
-              {metrics ? metrics.cpu_percent.toFixed(1) : 0}%
+              {metrics ? metrics.cpu_percent.toFixed(1) : '—'}%
             </span>
           </div>
 
@@ -317,7 +321,7 @@ export const MonitoringView: React.FC<MonitoringViewProps> = ({
 
           <div className="flex items-baseline gap-2">
             <span className="text-3xl font-extrabold text-slate-100 font-mono">
-              {metrics ? metrics.memory_used_percent.toFixed(1) : 0}%
+              {metrics ? metrics.memory_used_percent.toFixed(1) : '—'}%
             </span>
           </div>
 
@@ -354,7 +358,7 @@ export const MonitoringView: React.FC<MonitoringViewProps> = ({
 
           <div className="flex items-baseline gap-2">
             <span className="text-3xl font-extrabold text-slate-100 font-mono">
-              {metrics ? metrics.disk_used_percent.toFixed(1) : 0}%
+              {metrics ? metrics.disk_used_percent.toFixed(1) : '—'}%
             </span>
           </div>
 
@@ -418,16 +422,18 @@ export const MonitoringView: React.FC<MonitoringViewProps> = ({
                 onClick={() => {
                   setHistoryHours(h);
                   if (selectedServerId) {
-                    GetServerMetricsHistory(selectedServerId, h)
-                      .then((pts) =>
+                    const serverID = selectedServerId;
+                    GetServerMetricsHistory(serverID, h)
+                      .then((pts) => {
+                        if (serverID !== serverRef.current) return;
                         setMetricsHistory((pts || []) as Array<{
                           id: number;
                           cpu_percent: number;
                           ram_percent: number;
                           disk_percent: number;
                           recorded_at: string;
-                        }>)
-                      )
+                        }>);
+                      })
                       .catch(() => {});
                   }
                 }}

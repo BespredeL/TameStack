@@ -596,7 +596,7 @@ func (s *Service) handleCreateSiteTask(ctx context.Context, task *db.TaskRecord,
 		docRoot = strings.TrimSuffix(docRoot, "/") + "/public"
 		in.DocumentRoot = docRoot
 	}
-	if err := ssh.ValidateRemotePath(docRoot, false); err != nil {
+	if err := ssh.ValidateConfigPath(docRoot); err != nil {
 		return "", err
 	}
 
@@ -644,21 +644,24 @@ func (s *Service) handleCreateSiteTask(ctx context.Context, task *db.TaskRecord,
 			dbPass = uuid.New().String()[:12] + "!"
 		}
 
-		if err := ssh.ValidateIdent(dbName, "database name"); err == nil && ssh.ValidateIdent(dbUser, "database user") == nil {
-			escapedPass := strings.ReplaceAll(dbPass, `\`, `\\`)
-			escapedPass = strings.ReplaceAll(escapedPass, `'`, `\'`)
-			eofMarker := "TAMESTACK_SQL_" + strings.ReplaceAll(uuid.New().String(), "-", "")
-			createDBScript := fmt.Sprintf("mysql <<'%s'\nCREATE DATABASE IF NOT EXISTS `%s` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;\nCREATE USER IF NOT EXISTS '%s'@'localhost' IDENTIFIED BY '%s';\nGRANT ALL PRIVILEGES ON `%s.*` TO '%s'@'localhost';\nFLUSH PRIVILEGES;\n%s",
-				eofMarker, dbName, dbUser, escapedPass, dbName, dbUser, eofMarker)
-
-			if _, stderr, code, err := client.NewCommand(createDBScript).WithSudo().Exec(ctx); err != nil || code != 0 {
-				logger.Warn(fmt.Sprintf("Failed to auto-create database '%s': %s (continuing site provisioning)", dbName, stderr))
-			} else {
-				logger.Info(fmt.Sprintf("Created database '%s' and granted privileges on '%s.*' to '%s'@'localhost'", dbName, dbName, dbUser))
-			}
-		} else {
-			logger.Warn("Invalid database or username format; skipping automated database provisioning")
+		if err := ssh.ValidateIdent(dbName, "database name"); err != nil {
+			return "", err
 		}
+		if err := ssh.ValidateIdent(dbUser, "database user"); err != nil {
+			return "", err
+		}
+		if strings.ContainsAny(dbPass, "\r\n") {
+			return "", fmt.Errorf("database password contains a newline")
+		}
+		escapedPass := ssh.EscapeMySQLString(dbPass)
+		eofMarker := "TAMESTACK_SQL_" + strings.ReplaceAll(uuid.New().String(), "-", "")
+		createDBScript := fmt.Sprintf("mysql <<'%s'\nCREATE DATABASE IF NOT EXISTS `%s` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;\nCREATE USER IF NOT EXISTS '%s'@'localhost' IDENTIFIED BY '%s';\nGRANT ALL PRIVILEGES ON `%s`.* TO '%s'@'localhost';\nFLUSH PRIVILEGES;\n%s",
+			eofMarker, dbName, dbUser, escapedPass, dbName, dbUser, eofMarker)
+
+		if _, stderr, code, err := client.NewCommand(createDBScript).WithSudo().Exec(ctx); err != nil || code != 0 {
+			return "", fmt.Errorf("failed to create database '%s': %s", dbName, strings.TrimSpace(string(stderr)))
+		}
+		logger.Info(fmt.Sprintf("Created database '%s' and granted privileges on '%s'.* to '%s'@'localhost'", dbName, dbName, dbUser))
 	}
 
 	logger.SetStep(fmt.Sprintf("Generating and installing %s VirtualHost configuration", engine.Name()), 70)

@@ -5,8 +5,10 @@ import (
 	"fmt"
 	"time"
 
+	"tamestack/internal/config"
 	"tamestack/internal/crypto"
 	"tamestack/internal/db"
+	"tamestack/internal/module"
 	"tamestack/internal/modules/security"
 	"tamestack/internal/ssh"
 )
@@ -19,6 +21,7 @@ type workflowBase struct {
 	vault      *crypto.Vault
 	pool       *ssh.Pool
 	knownHosts string
+	cfg        *config.AppConfig
 }
 
 // lookupServer resolves the server record or fails with a user-facing message.
@@ -47,7 +50,10 @@ func (b *workflowBase) newReport(workflowType, serverID string, srv *db.ServerRe
 // dialSSH decrypts the server credentials and returns a pooled SSH connection.
 // secretNoun names the decrypted secret in the error message ("секрета"/"ключа").
 func (b *workflowBase) dialSSH(ctx context.Context, serverID string, srv *db.ServerRecord, secretNoun string) (*ssh.SSHClient, error) {
-	opts, err := ssh.OptionsForServer(b.vault, srv, b.knownHosts, 15*time.Second)
+	if b.cfg == nil {
+		return nil, fmt.Errorf("конфигурация приложения недоступна")
+	}
+	opts, _, err := module.ResolveSSHOptions(ctx, b.cfg, b.database, b.vault, serverID)
 	if err != nil {
 		return nil, fmt.Errorf("ошибка расшифровки SSH %s: %w", secretNoun, err)
 	}

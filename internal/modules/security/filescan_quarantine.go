@@ -72,8 +72,17 @@ if [ -L "$SRC" ] || [ ! -f "$SRC" ]; then
   echo "FILE_NOT_FOUND_OR_SYMLINK" >&2
   exit 2
 fi
-mkdir -p -- "$QDIR"
-chmod 700 -- "$QDIR"
+if [ -e "$QDIR" ]; then
+  owner=$(stat -c %%u -- "$QDIR" 2>/dev/null || echo "")
+  mode=$(stat -c %%a -- "$QDIR" 2>/dev/null || echo "")
+  if [ "$owner" != "0" ] || [ "$mode" != "700" ]; then
+    echo "QUARANTINE_DIR_UNSAFE" >&2
+    exit 6
+  fi
+else
+  mkdir -m 700 -- "$QDIR"
+  chown root:root -- "$QDIR"
+fi
 mv -- "$SRC" "$DST"
 if ! chmod 000 -- "$DST"; then
   if mv -- "$DST" "$SRC"; then

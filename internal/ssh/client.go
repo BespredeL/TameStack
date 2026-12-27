@@ -31,6 +31,8 @@ type SSHClient struct {
 	host          string
 	port          int
 	user          string
+	jumpHost      string
+	jumpPort      int
 	sudoPassword  string
 	sudoAskpass   string
 	askpassDir    string
@@ -121,7 +123,7 @@ func Connect(ctx context.Context, opts ClientOptions) (*SSHClient, error) {
 			return nil, fmt.Errorf("failed to connect to jump host %s: %w", opts.JumpOptions.Host, err)
 		}
 		jumpClient = jc
-		conn, err = jc.client.Dial("tcp", dialAddr)
+		conn, err = jc.DialTCP(dialAddr, opts.Timeout)
 		if err != nil {
 			_ = jc.Close()
 			return nil, fmt.Errorf("failed to dial %s through jump host %s: %w", dialAddr, opts.JumpOptions.Host, err)
@@ -142,6 +144,7 @@ func Connect(ctx context.Context, opts ClientOptions) (*SSHClient, error) {
 		}
 		return nil, fmt.Errorf("SSH handshake failed on %s: %w", dialAddr, err)
 	}
+	_ = conn.SetDeadline(time.Time{})
 
 	client := ssh.NewClient(sshConn, chans, reqs)
 	sudoPass := opts.SudoPassword
@@ -154,11 +157,54 @@ func Connect(ctx context.Context, opts ClientOptions) (*SSHClient, error) {
 		host:          opts.Host,
 		port:          opts.Port,
 		user:          opts.Username,
+		jumpHost:      jumpHostOf(opts),
+		jumpPort:      jumpPortOf(opts),
 		sudoPassword:  sudoPass,
 		stopKeepAlive: make(chan struct{}),
 	}
 	sshClient.startKeepAlive(25 * time.Second)
 	return sshClient, nil
+}
+
+func jumpHostOf(opts ClientOptions) string {
+	if opts.JumpOptions == nil {
+		return ""
+	}
+	return opts.JumpOptions.Host
+}
+
+func jumpPortOf(opts ClientOptions) int {
+	if opts.JumpOptions == nil {
+		return 0
+	}
+	if opts.JumpOptions.Port <= 0 {
+		return 22
+	}
+	return opts.JumpOptions.Port
+}
+
+// SameJump reports whether the pooled client was opened through the same bastion.
+func (c *SSHClient) SameJump(opts ClientOptions) bool {
+	return c.jumpHost == jumpHostOf(opts) && c.jumpPort == jumpPortOf(opts)
+}
+
+// DialTCP opens a TCP connection through this SSH client with a deadline.
+func (c *SSHClient) DialTCP(addr string, timeout time.Duration) (net.Conn, error) {
+	if c == nil || c.client == nil {
+		return nil, fmt.Errorf("ssh client is not connected")
+	}
+	if timeout <= 0 {
+		timeout = 15 * time.Second
+	}
+	conn, err := c.client.Dial("tcp", addr)
+	if err != nil {
+		return nil, err
+	}
+	if err := conn.SetDeadline(time.Now().Add(timeout)); err != nil {
+		_ = conn.Close()
+		return nil, err
+	}
+	return conn, nil
 }
 
 func (c *SSHClient) startKeepAlive(interval time.Duration) {

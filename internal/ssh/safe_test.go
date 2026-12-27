@@ -29,6 +29,24 @@ func TestValidatorsRejectShellMetacharacters(t *testing.T) {
 	}
 }
 
+func TestConfigPathAndProxyURL(t *testing.T) {
+	if err := ValidateConfigPath("/var/www/example.com"); err != nil {
+		t.Fatal(err)
+	}
+	if err := ValidateConfigPath("/var/www/site;include"); err == nil {
+		t.Fatal("config path accepted a semicolon")
+	}
+	if err := ValidateProxyPassURL("http://127.0.0.1:8080"); err != nil {
+		t.Fatal(err)
+	}
+	if err := ValidateProxyPassURL("http://127.0.0.1:8080; include /tmp/x"); err == nil {
+		t.Fatal("proxy url accepted a directive break")
+	}
+	if got := EscapeMySQLString(`a'b\c`); got != `a''b\\c` {
+		t.Fatalf("unexpected mysql escape: %s", got)
+	}
+}
+
 func TestHostKeyLineRejectsNewlines(t *testing.T) {
 	if err := ValidateHostKeyLine("example.com ssh-ed25519 AAAA\n* ssh-ed25519 BBBB"); err == nil {
 		t.Fatal("newline host key line accepted")

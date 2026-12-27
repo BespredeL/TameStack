@@ -49,9 +49,9 @@ func (a *App) DeleteServer(id string) error {
 	return a.serverService.DeleteServer(a.ctx, id)
 }
 
-func (a *App) InspectHostKey(host string, port int) (*ssh.HostKeyInspection, error) {
+func (a *App) InspectHostKey(host string, port int, jumpServerID string) (*ssh.HostKeyInspection, error) {
 	return withLock(a, func() (*ssh.HostKeyInspection, error) {
-		return a.serverService.InspectHostKey(host, port)
+		return a.serverService.InspectHostKey(host, port, jumpServerID)
 	})
 }
 

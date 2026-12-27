@@ -4,8 +4,8 @@ import (
 	"context"
 	"fmt"
 	"strings"
-	"time"
 
+	"tamestack/internal/config"
 	"tamestack/internal/crypto"
 	"tamestack/internal/db"
 	"tamestack/internal/modules/security"
@@ -27,6 +27,7 @@ func NewSiteDiagnosticsWorkflow(
 	vault *crypto.Vault,
 	pool *ssh.Pool,
 	knownHosts string,
+	cfg *config.AppConfig,
 ) *SiteDiagnosticsWorkflow {
 	return &SiteDiagnosticsWorkflow{
 		workflowBase: workflowBase{
@@ -35,6 +36,7 @@ func NewSiteDiagnosticsWorkflow(
 			vault:      vault,
 			pool:       pool,
 			knownHosts: knownHosts,
+			cfg:        cfg,
 		},
 		siteService: siteService,
 	}
@@ -132,21 +134,7 @@ func (w *SiteDiagnosticsWorkflow) Diagnose(ctx context.Context, serverID string,
 		}
 	}
 
-	opts, decErr := ssh.OptionsForServer(w.vault, srv, w.knownHosts, 15*time.Second)
-	if decErr != nil {
-		report.Issues = append(report.Issues, Issue{
-			ID:          "ssh-decrypt-failed",
-			Severity:    SeverityCritical,
-			Component:   "security",
-			Title:       "Не удалось расшифровать ключ SSH",
-			Description: decErr.Error(),
-		})
-		report.Status = "error"
-		report.Summary = "Диагностика прервана: нет доступа к учетным данным сервера."
-		return report, nil
-	}
-
-	client, connErr := w.pool.Get(ctx, serverID, opts)
+	client, connErr := w.dialSSH(ctx, serverID, srv, "ключа")
 	if connErr != nil {
 		report.Issues = append(report.Issues, Issue{
 			ID:          "ssh-connection-failed",

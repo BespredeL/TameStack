@@ -64,19 +64,19 @@ func TestWorkflowMockServerMissing(t *testing.T) {
 	}
 	defer database.Close()
 
-	wf := NewSiteDiagnosticsWorkflow(database, nil, nil, nil, nil, "")
+	wf := NewSiteDiagnosticsWorkflow(database, nil, nil, nil, nil, "", nil)
 	_, err = wf.Diagnose(context.Background(), "non-existent-server", "example.com")
 	if err == nil {
 		t.Fatalf("expected error for non-existent server, got nil")
 	}
 
-	secWf := NewSecurityAuditWorkflow(database, nil, nil, nil, "")
+	secWf := NewSecurityAuditWorkflow(database, nil, nil, nil, "", nil)
 	_, err = secWf.Audit(context.Background(), "non-existent-server")
 	if err == nil {
 		t.Fatalf("expected error for non-existent server in sec audit, got nil")
 	}
 
-	optWf := NewConfigOptimizerWorkflow(database, nil, nil, nil, "")
+	optWf := NewConfigOptimizerWorkflow(database, nil, nil, nil, "", nil)
 	_, err = optWf.Optimize(context.Background(), "non-existent-server")
 	if err == nil {
 		t.Fatalf("expected error for non-existent server in config opt, got nil")

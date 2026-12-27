@@ -3000,6 +3000,7 @@ export const en: Translations = {
     colMem: '% RAM',
     colCommand: 'Command',
     collectingMetrics: 'Collecting server metrics...',
+    metricsError: 'Failed to read server metrics: {error}',
     checkError: 'Address check error: {error}',
     autoRefreshTooltip: 'Auto-refresh every 4s',
     liveActive: 'Live Active',

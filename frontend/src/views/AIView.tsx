@@ -350,6 +350,7 @@ export const AIView: React.FC<AIViewProps> = ({
   const loadMessages = async (convID: string) => {
     try {
       const msgs = (await AIListMessages(convID)) as AIMessageRecord[];
+      if (streamConvRef.current !== convID) return;
       setMessages(msgs || []);
     } catch (e) {
       console.error('Failed to load messages:', e);
@@ -357,6 +358,10 @@ export const AIView: React.FC<AIViewProps> = ({
   };
 
   const selectConversation = async (convID: string, list?: AIConversationRecord[]) => {
+    const previous = streamConvRef.current;
+    if (previous && previous !== convID) {
+      AICancelStream(previous).catch(() => {});
+    }
     streamConvRef.current = convID;
     setActiveConvId(convID);
     setStreamingContent('');
